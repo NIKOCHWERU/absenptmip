@@ -19,6 +19,12 @@ import {
     XCircle,
     Sparkles,
     ListFilter,
+    Camera,
+    ChevronDown,
+    ChevronUp,
+    LayoutList,
+    Table as TableIcon,
+    MapPin,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -37,6 +43,7 @@ import {
     DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { resolveFileUrl } from "@/lib/utils";
 
 interface AttendanceDiligenceTabProps {
     isActive: boolean;
@@ -49,9 +56,11 @@ interface AttendanceDiligenceTabProps {
 }
 
 type PeriodMode = "all" | "range";
+type DisplayMode = "cards" | "table";
 type SortOption =
     | "diligence_desc"
     | "diligence_asc"
+    | "photo_desc"
     | "ontime_desc"
     | "late_desc"
     | "complete_desc"
@@ -67,6 +76,7 @@ type CategoryFilter =
 interface DayDetailItem {
     dateKey: string;
     dayLabel: string;
+    shortDateLabel: string;
     isWeekend: boolean;
     statusType:
         | "ontime"
@@ -79,7 +89,12 @@ interface DayDetailItem {
         | "absent";
     checkInStr: string;
     checkOutStr: string;
+    checkInPhoto: string | null;
+    checkOutPhoto: string | null;
+    lateReasonPhoto: string | null;
+    locationStr: string;
     shiftName: string;
+    hasPhotoProof: boolean;
     isCompleteTap: boolean;
     isForgotCheckOut: boolean;
     isOngoingToday: boolean;
@@ -95,6 +110,7 @@ interface EmployeeDiligenceRow {
     weekdayPresentDays: number;
     weekendPresentDays: number;
     totalPresentDays: number;
+    photoProofDays: number;
     onTimeDays: number;
     lateDays: number;
     completeTapDays: number;
@@ -112,6 +128,16 @@ interface EmployeeDiligenceRow {
     firstAttendanceDate: string | null;
     lastAttendanceDate: string | null;
     dayMap: Map<string, DayDetailItem>;
+}
+
+interface PhotoLightboxData {
+    employeeName: string;
+    dept: string;
+    dayLabel: string;
+    photoLabel: string;
+    photoUrl: string;
+    timeStr: string;
+    locationStr: string;
 }
 
 const loadXlsxLib = () => {
@@ -210,6 +236,7 @@ export default function AttendanceDiligenceTab({
     const todayKey = format(new Date(), "yyyy-MM-dd");
 
     const [periodMode, setPeriodMode] = useState<PeriodMode>("range");
+    const [displayMode, setDisplayMode] = useState<DisplayMode>("cards");
     const [rangeStartDate, setRangeStartDate] = useState<string>(() => {
         const now = new Date();
         return format(new Date(now.getFullYear(), now.getMonth(), 1), "yyyy-MM-dd");
@@ -219,8 +246,15 @@ export default function AttendanceDiligenceTab({
     const [sortBy, setSortBy] = useState<SortOption>("diligence_desc");
     const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
     const [includeResigned, setIncludeResigned] = useState(false);
+
+    // Inline expanded cards state (per employee)
+    const [expandedUserIds, setExpandedUserIds] = useState<Record<number, boolean>>({});
+    const [cardDayFilter, setCardDayFilter] = useState<"all_workdays" | "recorded_only">("all_workdays");
+
+    // Modal detail & lightbox
     const [detailEmployeeId, setDetailEmployeeId] = useState<number | null>(null);
     const [detailViewFilter, setDetailViewFilter] = useState<"all_workdays" | "recorded_only">("all_workdays");
+    const [lightboxPhoto, setLightboxPhoto] = useState<PhotoLightboxData | null>(null);
     const [isExportingExcel, setIsExportingExcel] = useState(false);
 
     // Sync default range with monthly cutoff config when available
@@ -287,6 +321,7 @@ export default function AttendanceDiligenceTab({
         rows: computedRows,
         effectiveStartKey,
         effectiveEndKey,
+        weekdaysInPeriod,
         totalWorkdaysRef,
         totalCalendarDaysRef,
         cappedToToday,
@@ -297,7 +332,6 @@ export default function AttendanceDiligenceTab({
             ? allUsers
             : allUsers.filter((u) => !isResignedUser(u));
 
-        // Determine effective date window
         let effStart = normalizedStart;
         let effEnd = normalizedEnd;
         let wasCapped = false;
@@ -314,21 +348,19 @@ export default function AttendanceDiligenceTab({
             effStart = minKey || todayKey;
             effEnd = maxKey || todayKey;
         } else {
-            // In custom range, don't penalize future days beyond today when computing absence/percentage
             if (effEnd > todayKey && effStart <= todayKey) {
                 effEnd = todayKey;
                 wasCapped = true;
             }
         }
 
-        const weekdaysInPeriod =
+        const weekdaysList =
             periodMode === "range"
                 ? getWeekdaysBetween(effStart, effEnd > todayKey ? todayKey : effEnd)
                 : getWeekdaysBetween(effStart, effEnd);
         const calendarDaysInPeriod = getAllDaysBetween(effStart, effEnd);
-        const workdaysCount = weekdaysInPeriod.length;
+        const workdaysCount = weekdaysList.length;
 
-        // Group attendance records by userId -> dateKey -> Attendance[]
         const recordsByUserDate = new Map<number, Map<string, Attendance[]>>();
         for (const rec of records) {
             const dKey = toDateKey(rec.date);
@@ -354,6 +386,7 @@ export default function AttendanceDiligenceTab({
 
             let weekdayPresentDays = 0;
             let weekendPresentDays = 0;
+            let photoProofDays = 0;
             let onTimeDays = 0;
             let lateDays = 0;
             let completeTapDays = 0;
@@ -384,6 +417,17 @@ export default function AttendanceDiligenceTab({
                 const firstRec = presentRecs[0] || dayRecs[0];
                 const checkInRec = dayRecs.find((r) => r.checkIn);
                 const checkOutRec = [...dayRecs].reverse().find((r) => r.checkOut);
+
+                const checkInPhoto = dayRecs.find((r) => r.checkInPhoto)?.checkInPhoto || null;
+                const checkOutPhoto = [...dayRecs].reverse().find((r) => r.checkOutPhoto)?.checkOutPhoto || null;
+                const lateReasonPhoto = dayRecs.find((r) => r.lateReasonPhoto)?.lateReasonPhoto || null;
+                const hasPhotoProof = Boolean(checkInPhoto || checkOutPhoto || lateReasonPhoto);
+
+                const locationStr =
+                    dayRecs.find((r) => r.checkInLocation)?.checkInLocation ||
+                    dayRecs.find((r) => r.checkOutLocation)?.checkOutLocation ||
+                    "";
+
                 const combinedNotes = dayRecs
                     .map((r) => r.notes || r.lateReason || "")
                     .filter(Boolean)
@@ -412,6 +456,10 @@ export default function AttendanceDiligenceTab({
                         else onTimeDays++;
                     }
 
+                    if (hasPhotoProof) {
+                        photoProofDays++;
+                    }
+
                     if (hasCheckIn && hasCleanCheckOut) {
                         completeTapDays++;
                     } else if (isForgotCheckOut) {
@@ -428,6 +476,7 @@ export default function AttendanceDiligenceTab({
                     dayMap.set(dKey, {
                         dateKey: dKey,
                         dayLabel: format(dObj, "EEEE, d MMM yyyy", { locale: id }),
+                        shortDateLabel: format(dObj, "d MMM", { locale: id }),
                         isWeekend,
                         statusType: isWeekend
                             ? "weekend_present"
@@ -436,7 +485,12 @@ export default function AttendanceDiligenceTab({
                             : "ontime",
                         checkInStr: formatTimeOnly(checkInRec?.checkIn),
                         checkOutStr: formatTimeOnly(checkOutRec?.checkOut),
+                        checkInPhoto,
+                        checkOutPhoto,
+                        lateReasonPhoto,
+                        locationStr,
                         shiftName,
+                        hasPhotoProof,
                         isCompleteTap: hasCheckIn && hasCleanCheckOut,
                         isForgotCheckOut,
                         isOngoingToday,
@@ -465,11 +519,17 @@ export default function AttendanceDiligenceTab({
                     dayMap.set(dKey, {
                         dateKey: dKey,
                         dayLabel: format(dObj, "EEEE, d MMM yyyy", { locale: id }),
+                        shortDateLabel: format(dObj, "d MMM", { locale: id }),
                         isWeekend,
                         statusType,
                         checkInStr: "-",
                         checkOutStr: "-",
+                        checkInPhoto,
+                        checkOutPhoto,
+                        lateReasonPhoto,
+                        locationStr,
                         shiftName,
+                        hasPhotoProof,
                         isCompleteTap: false,
                         isForgotCheckOut: false,
                         isOngoingToday: false,
@@ -534,6 +594,7 @@ export default function AttendanceDiligenceTab({
                 weekdayPresentDays,
                 weekendPresentDays,
                 totalPresentDays,
+                photoProofDays,
                 onTimeDays,
                 lateDays,
                 completeTapDays,
@@ -558,6 +619,7 @@ export default function AttendanceDiligenceTab({
             rows: resultRows,
             effectiveStartKey: effStart,
             effectiveEndKey: effEnd,
+            weekdaysInPeriod: weekdaysList,
             totalWorkdaysRef: workdaysCount,
             totalCalendarDaysRef: calendarDaysInPeriod.length,
             cappedToToday: wasCapped,
@@ -601,9 +663,9 @@ export default function AttendanceDiligenceTab({
                     return b.attendanceRate - a.attendanceRate;
                 if (b.weekdayPresentDays !== a.weekdayPresentDays)
                     return b.weekdayPresentDays - a.weekdayPresentDays;
+                if (b.photoProofDays !== a.photoProofDays)
+                    return b.photoProofDays - a.photoProofDays;
                 if (b.onTimeDays !== a.onTimeDays) return b.onTimeDays - a.onTimeDays;
-                if (b.completeTapDays !== a.completeTapDays)
-                    return b.completeTapDays - a.completeTapDays;
                 return a.nama.localeCompare(b.nama, "id");
             }
             if (sortBy === "diligence_asc") {
@@ -612,6 +674,11 @@ export default function AttendanceDiligenceTab({
                 if (a.weekdayPresentDays !== b.weekdayPresentDays)
                     return a.weekdayPresentDays - b.weekdayPresentDays;
                 return a.nama.localeCompare(b.nama, "id");
+            }
+            if (sortBy === "photo_desc") {
+                if (b.photoProofDays !== a.photoProofDays)
+                    return b.photoProofDays - a.photoProofDays;
+                return b.attendanceRate - a.attendanceRate;
             }
             if (sortBy === "ontime_desc") {
                 if (b.onTimeDays !== a.onTimeDays) return b.onTimeDays - a.onTimeDays;
@@ -630,7 +697,6 @@ export default function AttendanceDiligenceTab({
         });
     }, [computedRows, searchQuery, categoryFilter, sortBy]);
 
-    // Summary stats across all computed rows (unfiltered by search)
     const kpiStats = useMemo(() => {
         const total = computedRows.length;
         const ranked = [...computedRows].sort((a, b) => {
@@ -638,8 +704,9 @@ export default function AttendanceDiligenceTab({
                 return b.attendanceRate - a.attendanceRate;
             if (b.weekdayPresentDays !== a.weekdayPresentDays)
                 return b.weekdayPresentDays - a.weekdayPresentDays;
-            if (b.onTimeDays !== a.onTimeDays) return b.onTimeDays - a.onTimeDays;
-            return b.completeTapDays - a.completeTapDays;
+            if (b.photoProofDays !== a.photoProofDays)
+                return b.photoProofDays - a.photoProofDays;
+            return b.onTimeDays - a.onTimeDays;
         });
         const topEmployee = ranked.length > 0 && ranked[0].totalPresentDays > 0 ? ranked[0] : null;
         const diligentCount = computedRows.filter(
@@ -657,6 +724,48 @@ export default function AttendanceDiligenceTab({
         return { total, topEmployee, diligentCount, lowCount, avgRate };
     }, [computedRows]);
 
+    const buildDaysListForEmployee = (
+        emp: EmployeeDiligenceRow,
+        filterMode: "all_workdays" | "recorded_only"
+    ): DayDetailItem[] => {
+        if (filterMode === "recorded_only") {
+            return Array.from(emp.dayMap.values()).sort((a, b) =>
+                b.dateKey.localeCompare(a.dateKey)
+            );
+        }
+
+        const keySet = new Set<string>(weekdaysInPeriod);
+        emp.dayMap.forEach((_, k) => keySet.add(k));
+
+        return Array.from(keySet)
+            .sort((a, b) => b.localeCompare(a))
+            .map((k) => {
+                const existing = emp.dayMap.get(k);
+                if (existing) return existing;
+                const dObj = parseDateKeyNoon(k);
+                const dow = dObj.getDay();
+                return {
+                    dateKey: k,
+                    dayLabel: format(dObj, "EEEE, d MMM yyyy", { locale: id }),
+                    shortDateLabel: format(dObj, "d MMM", { locale: id }),
+                    isWeekend: dow === 0 || dow === 6,
+                    statusType: "absent",
+                    checkInStr: "-",
+                    checkOutStr: "-",
+                    checkInPhoto: null,
+                    checkOutPhoto: null,
+                    lateReasonPhoto: null,
+                    locationStr: "",
+                    shiftName: "-",
+                    hasPhotoProof: false,
+                    isCompleteTap: false,
+                    isForgotCheckOut: false,
+                    isOngoingToday: false,
+                    notes: "",
+                };
+            });
+    };
+
     const detailEmployee = useMemo(() => {
         if (detailEmployeeId === null) return null;
         return computedRows.find((r) => r.userId === detailEmployeeId) || null;
@@ -664,40 +773,31 @@ export default function AttendanceDiligenceTab({
 
     const detailDaysList = useMemo((): DayDetailItem[] => {
         if (!detailEmployee) return [];
+        return buildDaysListForEmployee(detailEmployee, detailViewFilter);
+    }, [detailEmployee, detailViewFilter, weekdaysInPeriod]);
 
-        if (detailViewFilter === "recorded_only") {
-            return Array.from(detailEmployee.dayMap.values()).sort((a, b) =>
-                b.dateKey.localeCompare(a.dateKey)
-            );
-        }
+    const toggleExpandEmployee = (userId: number) => {
+        setExpandedUserIds((prev) => ({
+            ...prev,
+            [userId]: !prev[userId],
+        }));
+    };
 
-        // Build full list: all weekdays in effective range + any weekend days the employee actually attended
-        const weekdayKeys = getWeekdaysBetween(effectiveStartKey, effectiveEndKey);
-        const keySet = new Set<string>(weekdayKeys);
-        detailEmployee.dayMap.forEach((_, k) => keySet.add(k));
+    const allExpanded =
+        filteredAndSortedRows.length > 0 &&
+        filteredAndSortedRows.every((r) => Boolean(expandedUserIds[r.userId]));
 
-        return Array.from(keySet)
-            .sort((a, b) => b.localeCompare(a))
-            .map((k) => {
-                const existing = detailEmployee.dayMap.get(k);
-                if (existing) return existing;
-                const dObj = parseDateKeyNoon(k);
-                const dow = dObj.getDay();
-                return {
-                    dateKey: k,
-                    dayLabel: format(dObj, "EEEE, d MMM yyyy", { locale: id }),
-                    isWeekend: dow === 0 || dow === 6,
-                    statusType: "absent",
-                    checkInStr: "-",
-                    checkOutStr: "-",
-                    shiftName: "-",
-                    isCompleteTap: false,
-                    isForgotCheckOut: false,
-                    isOngoingToday: false,
-                    notes: "",
-                };
+    const handleToggleAllExpanded = () => {
+        if (allExpanded) {
+            setExpandedUserIds({});
+        } else {
+            const next: Record<number, boolean> = {};
+            filteredAndSortedRows.forEach((r) => {
+                next[r.userId] = true;
             });
-    }, [detailEmployee, detailViewFilter, effectiveStartKey, effectiveEndKey]);
+            setExpandedUserIds(next);
+        }
+    };
 
     const handleExportExcel = async () => {
         try {
@@ -716,16 +816,16 @@ export default function AttendanceDiligenceTab({
                 [
                     "RANK",
                     "NAMA KARYAWAN",
+                    "JABATAN / DEPT",
                     "NIK",
-                    "DEPT / JABATAN",
+                    "KEHADIRAN",
+                    "PERSENTASE",
                     "STATUS KERAJINAN",
-                    "TINGKAT KEHADIRAN (%)",
-                    "HADIR HARI KERJA",
-                    "TOTAL HARI KERJA",
+                    "BUKTI FOTO (HARI)",
                     "TEPAT WAKTU",
                     "TELAT",
                     "ABSEN LENGKAP (IN & OUT)",
-                    "LUPA ABSEN PULANG",
+                    "LUPA PULANG",
                     "HADIR WEEKEND",
                     "SAKIT",
                     "IZIN",
@@ -736,12 +836,12 @@ export default function AttendanceDiligenceTab({
                 ...filteredAndSortedRows.map((row, idx) => [
                     idx + 1,
                     row.nama,
-                    row.nik,
                     row.dept,
-                    row.categoryLabel,
+                    row.nik,
+                    `${row.weekdayPresentDays} / ${row.totalWorkdaysRef} Hari`,
                     `${row.attendanceRate}%`,
-                    row.weekdayPresentDays,
-                    row.totalWorkdaysRef,
+                    row.categoryLabel,
+                    `${row.photoProofDays} Hari`,
                     row.onTimeDays,
                     row.lateDays,
                     row.completeTapDays,
@@ -760,16 +860,16 @@ export default function AttendanceDiligenceTab({
             ws["!cols"] = [
                 { wch: 7 },
                 { wch: 28 },
-                { wch: 18 },
                 { wch: 22 },
+                { wch: 18 },
+                { wch: 18 },
+                { wch: 13 },
                 { wch: 16 },
                 { wch: 18 },
-                { wch: 16 },
-                { wch: 16 },
                 { wch: 14 },
                 { wch: 10 },
                 { wch: 22 },
-                { wch: 18 },
+                { wch: 14 },
                 { wch: 15 },
                 { wch: 9 },
                 { wch: 9 },
@@ -829,6 +929,243 @@ export default function AttendanceDiligenceTab({
         }
     };
 
+    const renderProofTable = (
+        emp: EmployeeDiligenceRow,
+        daysList: DayDetailItem[],
+        maxHeightClass = "max-h-[420px]"
+    ) => (
+        <div className={`${maxHeightClass} overflow-y-auto border border-gray-200 rounded-lg bg-white`}>
+            <table className="w-full text-xs text-left whitespace-nowrap">
+                <thead className="bg-slate-50 text-slate-600 font-bold uppercase text-[10px] sticky top-0 border-b z-10">
+                    <tr>
+                        <th className="px-3 py-2.5">HARI &amp; TANGGAL</th>
+                        <th className="px-3 py-2.5 text-center">STATUS</th>
+                        <th className="px-3 py-2.5 text-center">MASUK</th>
+                        <th className="px-3 py-2.5 text-center">PULANG</th>
+                        <th className="px-3 py-2.5 text-center">BUKTI FOTO ABSEN</th>
+                        <th className="px-3 py-2.5 text-center">KELENGKAPAN</th>
+                        <th className="px-3 py-2.5">SHIFT / LOKASI / CATATAN</th>
+                    </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                    {daysList.length === 0 ? (
+                        <tr>
+                            <td colSpan={7} className="px-4 py-6 text-center text-gray-400 italic">
+                                Belum ada catatan absensi pada periode ini.
+                            </td>
+                        </tr>
+                    ) : (
+                        daysList.map((d) => (
+                            <tr
+                                key={d.dateKey}
+                                className={
+                                    d.statusType === "absent"
+                                        ? "bg-rose-50/35"
+                                        : d.statusType === "weekend_present"
+                                        ? "bg-orange-50/35"
+                                        : "hover:bg-slate-50/70"
+                                }
+                            >
+                                <td className="px-3 py-2 font-bold text-gray-800">
+                                    {d.dayLabel}
+                                </td>
+                                <td className="px-3 py-2 text-center">
+                                    {d.statusType === "ontime" && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                                            <CheckCircle2 className="h-3 w-3" />
+                                            Tepat Waktu
+                                        </span>
+                                    )}
+                                    {d.statusType === "late" && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                                            <Clock className="h-3 w-3" />
+                                            Telat
+                                        </span>
+                                    )}
+                                    {d.statusType === "weekend_present" && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 text-orange-800">
+                                            Weekend / Lembur
+                                        </span>
+                                    )}
+                                    {d.statusType === "sick" && (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800">
+                                            Sakit
+                                        </span>
+                                    )}
+                                    {d.statusType === "permission" && (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800">
+                                            Izin
+                                        </span>
+                                    )}
+                                    {d.statusType === "cuti" && (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-100 text-teal-800">
+                                            Cuti
+                                        </span>
+                                    )}
+                                    {d.statusType === "off" && (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-gray-100 text-gray-600">
+                                            Off / Libur
+                                        </span>
+                                    )}
+                                    {d.statusType === "absent" && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700">
+                                            <XCircle className="h-3 w-3" />
+                                            Tidak Absen
+                                        </span>
+                                    )}
+                                </td>
+                                <td className="px-3 py-2 text-center font-mono font-bold text-emerald-700">
+                                    {d.checkInStr}
+                                </td>
+                                <td className="px-3 py-2 text-center font-mono font-bold text-rose-700">
+                                    {d.checkOutStr}
+                                </td>
+                                <td className="px-3 py-2 text-center">
+                                    {d.checkInPhoto || d.checkOutPhoto || d.lateReasonPhoto ? (
+                                        <div className="flex items-center justify-center gap-1.5">
+                                            {d.checkInPhoto && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        setLightboxPhoto({
+                                                            employeeName: emp.nama,
+                                                            dept: emp.dept,
+                                                            dayLabel: d.dayLabel,
+                                                            photoLabel: "Bukti Foto Masuk",
+                                                            photoUrl: resolveFileUrl(d.checkInPhoto),
+                                                            timeStr: `Masuk: ${d.checkInStr} WIB`,
+                                                            locationStr: d.locationStr,
+                                                        })
+                                                    }
+                                                    className="group relative inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md p-0.5 pr-1.5 cursor-pointer transition-all"
+                                                    title="Klik untuk memperbesar Foto Masuk"
+                                                >
+                                                    <img
+                                                        src={resolveFileUrl(d.checkInPhoto)}
+                                                        alt="Masuk"
+                                                        loading="lazy"
+                                                        className="w-7 h-7 rounded object-cover border border-emerald-200"
+                                                    />
+                                                    <span className="text-[9px] font-bold text-emerald-800">
+                                                        Masuk
+                                                    </span>
+                                                </button>
+                                            )}
+                                            {d.checkOutPhoto && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        setLightboxPhoto({
+                                                            employeeName: emp.nama,
+                                                            dept: emp.dept,
+                                                            dayLabel: d.dayLabel,
+                                                            photoLabel: "Bukti Foto Pulang",
+                                                            photoUrl: resolveFileUrl(d.checkOutPhoto),
+                                                            timeStr: `Pulang: ${d.checkOutStr} WIB`,
+                                                            locationStr: d.locationStr,
+                                                        })
+                                                    }
+                                                    className="group relative inline-flex items-center gap-1 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-md p-0.5 pr-1.5 cursor-pointer transition-all"
+                                                    title="Klik untuk memperbesar Foto Pulang"
+                                                >
+                                                    <img
+                                                        src={resolveFileUrl(d.checkOutPhoto)}
+                                                        alt="Pulang"
+                                                        loading="lazy"
+                                                        className="w-7 h-7 rounded object-cover border border-rose-200"
+                                                    />
+                                                    <span className="text-[9px] font-bold text-rose-800">
+                                                        Pulang
+                                                    </span>
+                                                </button>
+                                            )}
+                                            {d.lateReasonPhoto && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        setLightboxPhoto({
+                                                            employeeName: emp.nama,
+                                                            dept: emp.dept,
+                                                            dayLabel: d.dayLabel,
+                                                            photoLabel: "Bukti Foto Keterlambatan",
+                                                            photoUrl: resolveFileUrl(d.lateReasonPhoto),
+                                                            timeStr: `Masuk: ${d.checkInStr} WIB`,
+                                                            locationStr: d.locationStr,
+                                                        })
+                                                    }
+                                                    className="group relative inline-flex items-center gap-1 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-md p-0.5 pr-1.5 cursor-pointer transition-all"
+                                                    title="Klik untuk memperbesar Foto Bukti Telat"
+                                                >
+                                                    <img
+                                                        src={resolveFileUrl(d.lateReasonPhoto)}
+                                                        alt="Telat"
+                                                        loading="lazy"
+                                                        className="w-7 h-7 rounded object-cover border border-amber-200"
+                                                    />
+                                                    <span className="text-[9px] font-bold text-amber-800">
+                                                        Telat
+                                                    </span>
+                                                </button>
+                                            )}
+                                        </div>
+                                    ) : d.statusType === "ontime" ||
+                                      d.statusType === "late" ||
+                                      d.statusType === "weekend_present" ? (
+                                        <span className="text-[10px] font-semibold text-gray-400 bg-gray-50 border border-gray-200 px-2 py-0.5 rounded">
+                                            Tanpa Foto (Sync/Manual)
+                                        </span>
+                                    ) : (
+                                        <span className="text-gray-300">-</span>
+                                    )}
+                                </td>
+                                <td className="px-3 py-2 text-center">
+                                    {d.isCompleteTap ? (
+                                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                                            Lengkap
+                                        </span>
+                                    ) : d.isOngoingToday ? (
+                                        <span className="text-[10px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">
+                                            Sedang Kerja
+                                        </span>
+                                    ) : d.isForgotCheckOut ? (
+                                        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                                            <AlertTriangle className="h-3 w-3" />
+                                            Lupa Pulang
+                                        </span>
+                                    ) : (
+                                        <span className="text-gray-300">-</span>
+                                    )}
+                                </td>
+                                <td
+                                    className="px-3 py-2 text-gray-600 max-w-[260px] truncate"
+                                    title={[d.shiftName !== "-" ? d.shiftName : "", d.locationStr, d.notes]
+                                        .filter(Boolean)
+                                        .join(" • ")}
+                                >
+                                    {d.shiftName !== "-" && (
+                                        <span className="font-semibold text-gray-800 mr-1.5">
+                                            {d.shiftName}
+                                        </span>
+                                    )}
+                                    {d.notes && (
+                                        <span className="text-gray-500 italic">{d.notes}</span>
+                                    )}
+                                    {!d.notes && d.locationStr && (
+                                        <span className="inline-flex items-center gap-0.5 text-gray-400 text-[11px]">
+                                            <MapPin className="h-3 w-3 inline shrink-0" />
+                                            {d.locationStr}
+                                        </span>
+                                    )}
+                                    {d.shiftName === "-" && !d.notes && !d.locationStr && "-"}
+                                </td>
+                            </tr>
+                        ))
+                    )}
+                </tbody>
+            </table>
+        </div>
+    );
+
     return (
         <div className="space-y-5">
             {/* Control Panel */}
@@ -837,20 +1174,20 @@ export default function AttendanceDiligenceTab({
                     <div>
                         <h2 className="text-lg font-black text-gray-900 tracking-tight flex items-center gap-2">
                             <Award className="h-5 w-5 text-indigo-600" />
-                            Analisa Kerajinan &amp; Kedisiplinan Absen Per Karyawan
+                            Analisa Kerajinan &amp; Bukti Kehadiran Per Karyawan
                         </h2>
                         <p className="text-xs text-gray-500 mt-1">
-                            Deteksi karyawan yang paling rajin absen maupun yang jarang absen secara jelas pada rentang tanggal tertentu atau keseluruhan hari tercatat.
+                            Tampilkan jumlah kehadiran per karyawan (misal <strong>Hadir 20 / 21 Hari</strong>) lengkap dengan bukti foto masuk/pulang &amp; rincian harian pada rentang tertentu atau keseluruhan hari.
                         </p>
                     </div>
 
-                    {/* Period Mode Switcher */}
+                    {/* Period Mode & View Switcher */}
                     <div className="flex flex-wrap items-center gap-2">
                         <div className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-1">
                             <button
                                 type="button"
                                 onClick={() => setPeriodMode("range")}
-                                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
                                     periodMode === "range"
                                         ? "bg-indigo-600 text-white shadow-xs"
                                         : "text-gray-600 hover:text-gray-900"
@@ -862,7 +1199,7 @@ export default function AttendanceDiligenceTab({
                             <button
                                 type="button"
                                 onClick={() => setPeriodMode("all")}
-                                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
                                     periodMode === "all"
                                         ? "bg-indigo-600 text-white shadow-xs"
                                         : "text-gray-600 hover:text-gray-900"
@@ -870,6 +1207,35 @@ export default function AttendanceDiligenceTab({
                             >
                                 <Calendar className="h-3.5 w-3.5" />
                                 Keseluruhan Hari
+                            </button>
+                        </div>
+
+                        <div className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-1">
+                            <button
+                                type="button"
+                                onClick={() => setDisplayMode("cards")}
+                                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                                    displayMode === "cards"
+                                        ? "bg-slate-900 text-white shadow-xs"
+                                        : "text-gray-600 hover:text-gray-900"
+                                }`}
+                                title="Tampilan per karyawan dengan bukti langsung"
+                            >
+                                <LayoutList className="h-3.5 w-3.5" />
+                                Per Karyawan &amp; Bukti
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setDisplayMode("table")}
+                                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                                    displayMode === "table"
+                                        ? "bg-slate-900 text-white shadow-xs"
+                                        : "text-gray-600 hover:text-gray-900"
+                                }`}
+                                title="Tampilan tabel ringkas"
+                            >
+                                <TableIcon className="h-3.5 w-3.5" />
+                                Tabel Ringkas
                             </button>
                         </div>
 
@@ -1006,7 +1372,7 @@ export default function AttendanceDiligenceTab({
                         </p>
                         <p className="text-[11px] text-emerald-700 font-semibold mt-1">
                             {kpiStats.topEmployee
-                                ? `${kpiStats.topEmployee.attendanceRate}% • ${kpiStats.topEmployee.weekdayPresentDays}/${kpiStats.topEmployee.totalWorkdaysRef} hari kerja`
+                                ? `Hadir ${kpiStats.topEmployee.weekdayPresentDays} / ${kpiStats.topEmployee.totalWorkdaysRef} Hari (${kpiStats.topEmployee.attendanceRate}%)`
                                 : "Belum ada data hadir"}
                         </p>
                     </div>
@@ -1076,14 +1442,14 @@ export default function AttendanceDiligenceTab({
                 </button>
             </div>
 
-            {/* Filter & Ranking Table */}
+            {/* Filter Toolbar */}
             <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
                 <div className="p-4 border-b border-gray-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-gray-50/60">
                     <div className="flex flex-wrap items-center gap-2.5 flex-1">
                         <div className="relative w-full sm:w-64">
                             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
                             <Input
-                                placeholder="Cari nama, NIK, atau dept..."
+                                placeholder="Cari nama, NIK, atau jabatan..."
                                 className="pl-9 h-9 text-xs bg-white"
                                 value={searchQuery}
                                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -1112,12 +1478,13 @@ export default function AttendanceDiligenceTab({
                             value={sortBy}
                             onValueChange={(v) => setSortBy(v as SortOption)}
                         >
-                            <SelectTrigger className="w-[215px] h-9 text-xs bg-white font-semibold">
+                            <SelectTrigger className="w-[225px] h-9 text-xs bg-white font-semibold">
                                 <SelectValue placeholder="Urutkan" />
                             </SelectTrigger>
                             <SelectContent>
                                 <SelectItem value="diligence_desc">Urut: Paling Rajin (Tertinggi)</SelectItem>
                                 <SelectItem value="diligence_asc">Urut: Paling Jarang (Terendah)</SelectItem>
+                                <SelectItem value="photo_desc">Urut: Bukti Foto Terbanyak</SelectItem>
                                 <SelectItem value="ontime_desc">Urut: Tepat Waktu Terbanyak</SelectItem>
                                 <SelectItem value="late_desc">Urut: Telat Terbanyak</SelectItem>
                                 <SelectItem value="complete_desc">Urut: Absen Lengkap Terbanyak</SelectItem>
@@ -1126,243 +1493,524 @@ export default function AttendanceDiligenceTab({
                         </Select>
                     </div>
 
-                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-gray-600 cursor-pointer select-none">
-                        <input
-                            type="checkbox"
-                            checked={includeResigned}
-                            onChange={(e) => setIncludeResigned(e.target.checked)}
-                            className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4"
-                        />
-                        Sertakan Karyawan Resign
-                    </label>
+                    <div className="flex flex-wrap items-center gap-3">
+                        {displayMode === "cards" && filteredAndSortedRows.length > 0 && (
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={handleToggleAllExpanded}
+                                className="h-8 text-xs font-bold gap-1.5 bg-white border-indigo-200 text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+                            >
+                                {allExpanded ? (
+                                    <>
+                                        <ChevronUp className="h-3.5 w-3.5" />
+                                        Tutup Semua Bukti
+                                    </>
+                                ) : (
+                                    <>
+                                        <ChevronDown className="h-3.5 w-3.5" />
+                                        Buka Semua Bukti ({filteredAndSortedRows.length})
+                                    </>
+                                )}
+                            </Button>
+                        )}
+
+                        <label className="inline-flex items-center gap-2 text-xs font-semibold text-gray-600 cursor-pointer select-none">
+                            <input
+                                type="checkbox"
+                                checked={includeResigned}
+                                onChange={(e) => setIncludeResigned(e.target.checked)}
+                                className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4"
+                            />
+                            Sertakan Resign
+                        </label>
+                    </div>
                 </div>
 
-                <div className="overflow-x-auto">
-                    <table className="w-full text-sm text-left whitespace-nowrap">
-                        <thead className="bg-slate-900 text-white font-bold uppercase text-[10px] tracking-wider">
-                            <tr>
-                                <th className="px-4 py-3.5 text-center w-14">RANK</th>
-                                <th className="px-4 py-3.5">NAMA KARYAWAN</th>
-                                <th className="px-4 py-3.5 min-w-[200px]">TINGKAT KERAJINAN</th>
-                                <th className="px-4 py-3.5 text-center">HADIR KERJA</th>
-                                <th className="px-4 py-3.5 text-center">TEPAT / TELAT</th>
-                                <th className="px-4 py-3.5 text-center">ABSEN LENGKAP</th>
-                                <th className="px-4 py-3.5 text-center">IZIN / SAKIT / CUTI</th>
-                                <th className="px-4 py-3.5 text-center">TIDAK ABSEN</th>
-                                <th className="px-4 py-3.5 text-center">ABSEN TERAKHIR</th>
-                                <th className="px-4 py-3.5 text-center">DETAIL HARI</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-gray-100">
-                            {isLoadingAttendance ? (
-                                <tr>
-                                    <td colSpan={10} className="px-6 py-12 text-center text-gray-400">
-                                        Memuat data absensi karyawan...
-                                    </td>
-                                </tr>
-                            ) : filteredAndSortedRows.length === 0 ? (
-                                <tr>
-                                    <td colSpan={10} className="px-6 py-12 text-center text-gray-400 italic">
-                                        Tidak ada karyawan yang sesuai dengan filter saat ini.
-                                    </td>
-                                </tr>
-                            ) : (
-                                filteredAndSortedRows.map((row, idx) => {
-                                    const showMedal =
-                                        sortBy === "diligence_desc" &&
-                                        categoryFilter === "all" &&
-                                        !searchQuery.trim() &&
-                                        row.totalPresentDays > 0;
-                                    const rankBadge =
-                                        showMedal && idx === 0
-                                            ? "🥇"
-                                            : showMedal && idx === 1
-                                            ? "🥈"
-                                            : showMedal && idx === 2
-                                            ? "🥉"
-                                            : `#${idx + 1}`;
+                {/* DISPLAY MODE 1: PER-EMPLOYEE CARDS WITH CLEAR ATTENDANCE RATIO & PROOF */}
+                {displayMode === "cards" ? (
+                    <div className="p-4 space-y-3 bg-slate-50/50">
+                        {isLoadingAttendance ? (
+                            <div className="py-12 text-center text-sm text-gray-400">
+                                Memuat data kehadiran dan bukti absensi karyawan...
+                            </div>
+                        ) : filteredAndSortedRows.length === 0 ? (
+                            <div className="py-12 text-center text-sm text-gray-400 italic">
+                                Tidak ada karyawan yang sesuai dengan filter saat ini.
+                            </div>
+                        ) : (
+                            filteredAndSortedRows.map((row, idx) => {
+                                const isExpanded = Boolean(expandedUserIds[row.userId]);
+                                const showMedal =
+                                    sortBy === "diligence_desc" &&
+                                    categoryFilter === "all" &&
+                                    !searchQuery.trim() &&
+                                    row.totalPresentDays > 0;
+                                const rankBadge =
+                                    showMedal && idx === 0
+                                        ? "🥇"
+                                        : showMedal && idx === 1
+                                        ? "🥈"
+                                        : showMedal && idx === 2
+                                        ? "🥉"
+                                        : `#${idx + 1}`;
 
-                                    return (
-                                        <tr
-                                            key={row.userId}
-                                            className="hover:bg-indigo-50/30 transition-colors"
-                                        >
-                                            <td className="px-4 py-3 text-center font-black text-xs text-slate-700">
-                                                <span className={showMedal && idx < 3 ? "text-base" : ""}>
-                                                    {rankBadge}
-                                                </span>
-                                            </td>
-                                            <td className="px-4 py-3">
-                                                <div className="flex flex-col">
-                                                    <div className="flex items-center gap-1.5">
-                                                        <span className="font-bold text-gray-900 text-xs">
-                                                            {row.nama}
+                                const recordedPhotos = Array.from(row.dayMap.values())
+                                    .filter((d) => d.checkInPhoto || d.checkOutPhoto)
+                                    .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+
+                                const inlineDaysList = isExpanded
+                                    ? buildDaysListForEmployee(row, cardDayFilter)
+                                    : [];
+
+                                return (
+                                    <div
+                                        key={row.userId}
+                                        className="bg-white rounded-xl border border-gray-200 shadow-2xs overflow-hidden transition-all hover:border-indigo-300"
+                                    >
+                                        {/* Top Summary Row: Karyawan A | Jabatan    Kehadiran 15 / 20 Hari */}
+                                        <div className="p-4 flex flex-col gap-3">
+                                            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                                                {/* Left: Rank + Nama | Jabatan */}
+                                                <div className="flex items-start sm:items-center gap-3 min-w-0">
+                                                    <div className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center font-black text-sm text-slate-700 shrink-0">
+                                                        <span className={showMedal && idx < 3 ? "text-lg" : ""}>
+                                                            {rankBadge}
                                                         </span>
-                                                        {row.isResigned && (
-                                                            <span className="text-[9px] font-bold bg-gray-100 text-gray-500 border border-gray-200 px-1.5 py-0.5 rounded">
-                                                                RESIGN
-                                                            </span>
-                                                        )}
                                                     </div>
-                                                    <span className="text-[10px] text-gray-500 font-medium">
-                                                        {row.dept} • NIK: {row.nik}
-                                                    </span>
+                                                    <div className="min-w-0">
+                                                        <div className="flex flex-wrap items-center gap-2">
+                                                            <h3 className="text-sm sm:text-base font-black text-gray-900 tracking-tight">
+                                                                {row.nama}
+                                                            </h3>
+                                                            <span className="text-gray-300 font-bold hidden sm:inline">|</span>
+                                                            <span className="text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
+                                                                {row.dept}
+                                                            </span>
+                                                            {row.isResigned && (
+                                                                <span className="text-[10px] font-bold bg-gray-100 text-gray-500 border border-gray-200 px-1.5 py-0.5 rounded">
+                                                                    RESIGN
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        <div className="text-[11px] text-gray-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                                            <span>NIK: <strong className="text-gray-700">{row.nik}</strong></span>
+                                                            <span>•</span>
+                                                            <span>Absen terakhir: <strong className="text-gray-700">{formatDateKey(row.lastAttendanceDate)}</strong></span>
+                                                            {periodMode === "all" && row.firstAttendanceDate && (
+                                                                <>
+                                                                    <span>•</span>
+                                                                    <span>Pertama: <strong className="text-gray-700">{formatDateKey(row.firstAttendanceDate)}</strong></span>
+                                                                </>
+                                                            )}
+                                                        </div>
+                                                    </div>
                                                 </div>
-                                            </td>
-                                            <td className="px-4 py-3">
-                                                <div className="space-y-1.5">
-                                                    <div className="flex items-center justify-between gap-2">
+
+                                                {/* Right: Kehadiran 15 / 20 Hari + Category Badge */}
+                                                <div className="flex flex-wrap items-center gap-2.5 sm:justify-end">
+                                                    <div className="bg-slate-900 text-white rounded-xl px-4 py-2 flex items-center gap-3 shadow-xs">
+                                                        <div>
+                                                            <div className="text-[9px] font-bold uppercase tracking-wider text-slate-300">
+                                                                Kehadiran
+                                                            </div>
+                                                            <div className="text-base sm:text-lg font-black leading-tight">
+                                                                {row.weekdayPresentDays} / {row.totalWorkdaysRef}{" "}
+                                                                <span className="text-xs font-bold text-slate-300">
+                                                                    Hari
+                                                                </span>
+                                                            </div>
+                                                        </div>
+                                                        <div className="h-8 w-px bg-slate-700" />
+                                                        <div className="text-right">
+                                                            <div className="text-base font-black text-emerald-400 leading-tight">
+                                                                {row.attendanceRate}%
+                                                            </div>
+                                                            <div className="text-[10px] font-bold text-slate-300">
+                                                                {row.categoryLabel}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant={isExpanded ? "default" : "outline"}
+                                                        onClick={() => toggleExpandEmployee(row.userId)}
+                                                        className={`h-10 px-3.5 text-xs font-bold gap-1.5 cursor-pointer ${
+                                                            isExpanded
+                                                                ? "bg-indigo-600 hover:bg-indigo-700 text-white"
+                                                                : "bg-white border-indigo-200 text-indigo-700 hover:bg-indigo-50"
+                                                        }`}
+                                                    >
+                                                        <Camera className="h-3.5 w-3.5" />
+                                                        {isExpanded ? "Tutup Bukti" : "Lihat Bukti"}
+                                                        {isExpanded ? (
+                                                            <ChevronUp className="h-3.5 w-3.5" />
+                                                        ) : (
+                                                            <ChevronDown className="h-3.5 w-3.5" />
+                                                        )}
+                                                    </Button>
+                                                </div>
+                                            </div>
+
+                                            {/* Progress Bar + Quick Stat Pills */}
+                                            <div className="space-y-2">
+                                                <div className="w-full h-2 bg-gray-100 rounded-full overflow-hidden">
+                                                    <div
+                                                        className={`h-full rounded-full transition-all ${getProgressBarClass(
+                                                            row.category
+                                                        )}`}
+                                                        style={{
+                                                            width: `${Math.max(
+                                                                row.totalPresentDays > 0 ? 3 : 0,
+                                                                row.attendanceRate
+                                                            )}%`,
+                                                        }}
+                                                    />
+                                                </div>
+
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                                                         <span
-                                                            className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${getCategoryBadgeClass(
+                                                            className={`font-extrabold px-2 py-0.5 rounded-full border ${getCategoryBadgeClass(
                                                                 row.category
                                                             )}`}
                                                         >
                                                             {row.categoryLabel}
                                                         </span>
-                                                        <span className="text-xs font-black text-gray-800">
-                                                            {row.attendanceRate}%
+                                                        <span className="inline-flex items-center gap-1 font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                                                            <CheckCircle2 className="h-3 w-3" />
+                                                            Tepat Waktu: {row.onTimeDays}
+                                                        </span>
+                                                        <span className="inline-flex items-center gap-1 font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                                                            <Clock className="h-3 w-3" />
+                                                            Telat: {row.lateDays}
+                                                        </span>
+                                                        <span className="inline-flex items-center gap-1 font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
+                                                            <Camera className="h-3 w-3" />
+                                                            Bukti Foto: {row.photoProofDays} Hari
+                                                        </span>
+                                                        <span className="font-bold text-slate-700 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md">
+                                                            Lengkap In/Out: {row.completeTapDays}
+                                                        </span>
+                                                        {row.weekendPresentDays > 0 && (
+                                                            <span className="font-bold text-orange-700 bg-orange-50 border border-orange-200 px-2 py-0.5 rounded-md">
+                                                                +{row.weekendPresentDays} Weekend
+                                                            </span>
+                                                        )}
+                                                        {row.sickDays + row.permissionDays + row.cutiDays > 0 && (
+                                                            <span className="font-bold text-sky-700 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-md">
+                                                                S:{row.sickDays} / I:{row.permissionDays} / C:{row.cutiDays}
+                                                            </span>
+                                                        )}
+                                                        <span
+                                                            className={`font-bold px-2 py-0.5 rounded-md border ${
+                                                                row.missedWorkdays === 0
+                                                                    ? "text-emerald-700 bg-emerald-50 border-emerald-200"
+                                                                    : "text-rose-700 bg-rose-50 border-rose-200"
+                                                            }`}
+                                                        >
+                                                            Tidak Absen: {row.missedWorkdays} Hari
                                                         </span>
                                                     </div>
-                                                    <div className="w-full h-2 bg-gray-100 rounded-full overflow-hidden">
-                                                        <div
-                                                            className={`h-full rounded-full transition-all ${getProgressBarClass(
-                                                                row.category
-                                                            )}`}
-                                                            style={{
-                                                                width: `${Math.max(
-                                                                    row.totalPresentDays > 0 ? 4 : 0,
-                                                                    row.attendanceRate
-                                                                )}%`,
-                                                            }}
-                                                        />
-                                                    </div>
-                                                </div>
-                                            </td>
-                                            <td className="px-4 py-3 text-center">
-                                                <div className="flex flex-col items-center">
-                                                    <span className="font-black text-xs text-slate-900">
-                                                        {row.weekdayPresentDays}{" "}
-                                                        <span className="font-normal text-gray-400">
-                                                            / {row.totalWorkdaysRef} hari
-                                                        </span>
-                                                    </span>
-                                                    {row.weekendPresentDays > 0 && (
-                                                        <span className="text-[10px] font-bold text-orange-700 bg-orange-50 border border-orange-200 px-1.5 py-0.5 rounded mt-0.5">
-                                                            +{row.weekendPresentDays} Weekend
-                                                        </span>
+
+                                                    {/* Quick Photo Proof Preview Strip (Latest 5 photos right on the card!) */}
+                                                    {!isExpanded && recordedPhotos.length > 0 && (
+                                                        <div className="flex items-center gap-1">
+                                                            <span className="text-[10px] font-semibold text-gray-400 mr-1">
+                                                                Bukti terbaru:
+                                                            </span>
+                                                            {recordedPhotos.slice(0, 5).map((d) => {
+                                                                const thumb = d.checkInPhoto || d.checkOutPhoto;
+                                                                if (!thumb) return null;
+                                                                return (
+                                                                    <button
+                                                                        key={d.dateKey}
+                                                                        type="button"
+                                                                        onClick={() =>
+                                                                            setLightboxPhoto({
+                                                                                employeeName: row.nama,
+                                                                                dept: row.dept,
+                                                                                dayLabel: d.dayLabel,
+                                                                                photoLabel: d.checkInPhoto
+                                                                                    ? "Bukti Foto Masuk"
+                                                                                    : "Bukti Foto Pulang",
+                                                                                photoUrl: resolveFileUrl(thumb),
+                                                                                timeStr: `Masuk: ${d.checkInStr} • Pulang: ${d.checkOutStr} WIB`,
+                                                                                locationStr: d.locationStr,
+                                                                            })
+                                                                        }
+                                                                        className="relative group cursor-pointer"
+                                                                        title={`${d.dayLabel} (${d.checkInStr} - ${d.checkOutStr})`}
+                                                                    >
+                                                                        <img
+                                                                            src={resolveFileUrl(thumb)}
+                                                                            alt={d.shortDateLabel}
+                                                                            loading="lazy"
+                                                                            className="w-8 h-8 rounded-md object-cover border border-gray-200 group-hover:scale-110 group-hover:border-indigo-400 transition-transform"
+                                                                        />
+                                                                    </button>
+                                                                );
+                                                            })}
+                                                            {recordedPhotos.length > 5 && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => toggleExpandEmployee(row.userId)}
+                                                                    className="h-8 px-2 rounded-md bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[10px] font-black text-indigo-700 cursor-pointer"
+                                                                >
+                                                                    +{recordedPhotos.length - 5}
+                                                                </button>
+                                                            )}
+                                                        </div>
                                                     )}
                                                 </div>
-                                            </td>
-                                            <td className="px-4 py-3 text-center">
-                                                <div className="flex items-center justify-center gap-1.5">
-                                                    <span
-                                                        className="inline-flex items-center gap-0.5 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded"
-                                                        title="Jumlah hari hadir tepat waktu"
-                                                    >
-                                                        <CheckCircle2 className="h-3 w-3" />
-                                                        {row.onTimeDays}
+                                            </div>
+                                        </div>
+
+                                        {/* Expanded Inline Proof Table */}
+                                        {isExpanded && (
+                                            <div className="border-t border-indigo-100 bg-indigo-50/30 p-4 space-y-3">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <div className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                                                        <Camera className="h-4 w-4 text-indigo-600" />
+                                                        Bukti Rincian Kehadiran — {row.nama} ({row.weekdayPresentDays} / {row.totalWorkdaysRef} Hari Kerja)
+                                                    </div>
+                                                    <div className="inline-flex rounded-lg border border-indigo-200 bg-white p-0.5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setCardDayFilter("all_workdays")}
+                                                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
+                                                                cardDayFilter === "all_workdays"
+                                                                    ? "bg-indigo-600 text-white"
+                                                                    : "text-gray-600 hover:text-gray-900"
+                                                            }`}
+                                                        >
+                                                            Semua Hari Kerja ({inlineDaysList.length})
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setCardDayFilter("recorded_only")}
+                                                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
+                                                                cardDayFilter === "recorded_only"
+                                                                    ? "bg-indigo-600 text-white"
+                                                                    : "text-gray-600 hover:text-gray-900"
+                                                            }`}
+                                                        >
+                                                            Hanya Hari Tercatat ({row.dayMap.size})
+                                                        </button>
+                                                    </div>
+                                                </div>
+
+                                                {renderProofTable(row, inlineDaysList, "max-h-[420px]")}
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })
+                        )}
+                    </div>
+                ) : (
+                    /* DISPLAY MODE 2: COMPACT RANKING TABLE */
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-sm text-left whitespace-nowrap">
+                            <thead className="bg-slate-900 text-white font-bold uppercase text-[10px] tracking-wider">
+                                <tr>
+                                    <th className="px-4 py-3.5 text-center w-14">RANK</th>
+                                    <th className="px-4 py-3.5">KARYAWAN | JABATAN</th>
+                                    <th className="px-4 py-3.5 text-center">KEHADIRAN</th>
+                                    <th className="px-4 py-3.5 min-w-[180px]">TINGKAT KERAJINAN</th>
+                                    <th className="px-4 py-3.5 text-center">BUKTI FOTO</th>
+                                    <th className="px-4 py-3.5 text-center">TEPAT / TELAT</th>
+                                    <th className="px-4 py-3.5 text-center">ABSEN LENGKAP</th>
+                                    <th className="px-4 py-3.5 text-center">TIDAK ABSEN</th>
+                                    <th className="px-4 py-3.5 text-center">ABSEN TERAKHIR</th>
+                                    <th className="px-4 py-3.5 text-center">BUKTI</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-100">
+                                {isLoadingAttendance ? (
+                                    <tr>
+                                        <td colSpan={10} className="px-6 py-12 text-center text-gray-400">
+                                            Memuat data absensi karyawan...
+                                        </td>
+                                    </tr>
+                                ) : filteredAndSortedRows.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={10} className="px-6 py-12 text-center text-gray-400 italic">
+                                            Tidak ada karyawan yang sesuai dengan filter saat ini.
+                                        </td>
+                                    </tr>
+                                ) : (
+                                    filteredAndSortedRows.map((row, idx) => {
+                                        const showMedal =
+                                            sortBy === "diligence_desc" &&
+                                            categoryFilter === "all" &&
+                                            !searchQuery.trim() &&
+                                            row.totalPresentDays > 0;
+                                        const rankBadge =
+                                            showMedal && idx === 0
+                                                ? "🥇"
+                                                : showMedal && idx === 1
+                                                ? "🥈"
+                                                : showMedal && idx === 2
+                                                ? "🥉"
+                                                : `#${idx + 1}`;
+
+                                        return (
+                                            <tr
+                                                key={row.userId}
+                                                className="hover:bg-indigo-50/30 transition-colors"
+                                            >
+                                                <td className="px-4 py-3 text-center font-black text-xs text-slate-700">
+                                                    <span className={showMedal && idx < 3 ? "text-base" : ""}>
+                                                        {rankBadge}
                                                     </span>
+                                                </td>
+                                                <td className="px-4 py-3">
+                                                    <div className="flex flex-col">
+                                                        <div className="flex items-center gap-1.5">
+                                                            <span className="font-bold text-gray-900 text-xs">
+                                                                {row.nama}
+                                                            </span>
+                                                            <span className="text-gray-300">|</span>
+                                                            <span className="text-[11px] font-bold text-indigo-700">
+                                                                {row.dept}
+                                                            </span>
+                                                            {row.isResigned && (
+                                                                <span className="text-[9px] font-bold bg-gray-100 text-gray-500 border border-gray-200 px-1.5 py-0.5 rounded">
+                                                                    RESIGN
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        <span className="text-[10px] text-gray-400 font-medium">
+                                                            NIK: {row.nik}
+                                                        </span>
+                                                    </div>
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    <div className="flex flex-col items-center">
+                                                        <span className="font-black text-xs text-slate-900 bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-md">
+                                                            Hadir {row.weekdayPresentDays} / {row.totalWorkdaysRef} Hari
+                                                        </span>
+                                                        {row.weekendPresentDays > 0 && (
+                                                            <span className="text-[10px] font-bold text-orange-700 mt-0.5">
+                                                                +{row.weekendPresentDays} Weekend
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </td>
+                                                <td className="px-4 py-3">
+                                                    <div className="space-y-1.5">
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span
+                                                                className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${getCategoryBadgeClass(
+                                                                    row.category
+                                                                )}`}
+                                                            >
+                                                                {row.categoryLabel}
+                                                            </span>
+                                                            <span className="text-xs font-black text-gray-800">
+                                                                {row.attendanceRate}%
+                                                            </span>
+                                                        </div>
+                                                        <div className="w-full h-2 bg-gray-100 rounded-full overflow-hidden">
+                                                            <div
+                                                                className={`h-full rounded-full transition-all ${getProgressBarClass(
+                                                                    row.category
+                                                                )}`}
+                                                                style={{
+                                                                    width: `${Math.max(
+                                                                        row.totalPresentDays > 0 ? 4 : 0,
+                                                                        row.attendanceRate
+                                                                    )}%`,
+                                                                }}
+                                                            />
+                                                        </div>
+                                                    </div>
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    <span className="inline-flex items-center gap-1 text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
+                                                        <Camera className="h-3 w-3" />
+                                                        {row.photoProofDays} Hari
+                                                    </span>
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    <div className="flex items-center justify-center gap-1.5">
+                                                        <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                                                            <CheckCircle2 className="h-3 w-3" />
+                                                            {row.onTimeDays}
+                                                        </span>
+                                                        <span
+                                                            className={`inline-flex items-center gap-0.5 text-[11px] font-bold px-2 py-0.5 rounded border ${
+                                                                row.lateDays > 0
+                                                                    ? "text-amber-700 bg-amber-50 border-amber-200"
+                                                                    : "text-gray-400 bg-gray-50 border-gray-200"
+                                                            }`}
+                                                        >
+                                                            <Clock className="h-3 w-3" />
+                                                            {row.lateDays}
+                                                        </span>
+                                                    </div>
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    <div className="flex flex-col items-center">
+                                                        <span className="text-xs font-extrabold text-indigo-700">
+                                                            {row.completeTapDays} hari
+                                                        </span>
+                                                        {row.forgotCheckOutDays > 0 ? (
+                                                            <span className="text-[10px] font-semibold text-rose-600">
+                                                                {row.forgotCheckOutDays} lupa pulang
+                                                            </span>
+                                                        ) : row.totalPresentDays > 0 ? (
+                                                            <span className="text-[10px] font-semibold text-emerald-600">
+                                                                Tertib
+                                                            </span>
+                                                        ) : (
+                                                            <span className="text-[10px] text-gray-400">-</span>
+                                                        )}
+                                                    </div>
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
                                                     <span
-                                                        className={`inline-flex items-center gap-0.5 text-[11px] font-bold px-2 py-0.5 rounded border ${
-                                                            row.lateDays > 0
-                                                                ? "text-amber-700 bg-amber-50 border-amber-200"
-                                                                : "text-gray-400 bg-gray-50 border-gray-200"
+                                                        className={`text-xs font-black px-2 py-0.5 rounded ${
+                                                            row.missedWorkdays === 0
+                                                                ? "text-emerald-700 bg-emerald-50"
+                                                                : row.missedWorkdays <= 2
+                                                                ? "text-amber-700 bg-amber-50"
+                                                                : "text-rose-700 bg-rose-50"
                                                         }`}
-                                                        title="Jumlah hari terlambat"
                                                     >
-                                                        <Clock className="h-3 w-3" />
-                                                        {row.lateDays}
+                                                        {row.missedWorkdays} hari
                                                     </span>
-                                                </div>
-                                            </td>
-                                            <td className="px-4 py-3 text-center">
-                                                <div className="flex flex-col items-center">
-                                                    <span className="text-xs font-extrabold text-indigo-700">
-                                                        {row.completeTapDays} hari
-                                                    </span>
-                                                    {row.forgotCheckOutDays > 0 ? (
-                                                        <span className="text-[10px] font-semibold text-rose-600">
-                                                            {row.forgotCheckOutDays} lupa pulang
-                                                        </span>
-                                                    ) : row.totalPresentDays > 0 ? (
-                                                        <span className="text-[10px] font-semibold text-emerald-600">
-                                                            100% tertib
-                                                        </span>
-                                                    ) : (
-                                                        <span className="text-[10px] text-gray-400">-</span>
-                                                    )}
-                                                </div>
-                                            </td>
-                                            <td className="px-4 py-3 text-center text-xs">
-                                                {row.sickDays + row.permissionDays + row.cutiDays > 0 ? (
-                                                    <div className="flex flex-wrap items-center justify-center gap-1">
-                                                        {row.sickDays > 0 && (
-                                                            <span className="text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200 px-1.5 py-0.5 rounded">
-                                                                S:{row.sickDays}
-                                                            </span>
-                                                        )}
-                                                        {row.permissionDays > 0 && (
-                                                            <span className="text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200 px-1.5 py-0.5 rounded">
-                                                                I:{row.permissionDays}
-                                                            </span>
-                                                        )}
-                                                        {row.cutiDays > 0 && (
-                                                            <span className="text-[10px] font-bold bg-teal-50 text-teal-700 border border-teal-200 px-1.5 py-0.5 rounded">
-                                                                C:{row.cutiDays}
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                ) : (
-                                                    <span className="text-gray-300">-</span>
-                                                )}
-                                            </td>
-                                            <td className="px-4 py-3 text-center">
-                                                <span
-                                                    className={`text-xs font-black px-2 py-0.5 rounded ${
-                                                        row.missedWorkdays === 0
-                                                            ? "text-emerald-700 bg-emerald-50"
-                                                            : row.missedWorkdays <= 2
-                                                            ? "text-amber-700 bg-amber-50"
-                                                            : "text-rose-700 bg-rose-50"
-                                                    }`}
-                                                >
-                                                    {row.missedWorkdays} hari
-                                                </span>
-                                            </td>
-                                            <td className="px-4 py-3 text-center">
-                                                <div className="flex flex-col items-center">
-                                                    <span className="text-xs font-bold text-gray-700">
-                                                        {formatDateKey(row.lastAttendanceDate)}
-                                                    </span>
-                                                    {periodMode === "all" && row.firstAttendanceDate && (
-                                                        <span className="text-[10px] text-gray-400">
-                                                            Awal: {formatDateKey(row.firstAttendanceDate)}
-                                                        </span>
-                                                    )}
-                                                </div>
-                                            </td>
-                                            <td className="px-4 py-3 text-center">
-                                                <Button
-                                                    type="button"
-                                                    size="sm"
-                                                    variant="outline"
-                                                    onClick={() => {
-                                                        setDetailEmployeeId(row.userId);
-                                                        setDetailViewFilter("all_workdays");
-                                                    }}
-                                                    className="h-8 text-xs font-bold gap-1 border-indigo-200 text-indigo-700 hover:bg-indigo-50 cursor-pointer"
-                                                >
-                                                    <Eye className="h-3.5 w-3.5" />
-                                                    Lihat Hari
-                                                </Button>
-                                            </td>
-                                        </tr>
-                                    );
-                                })
-                            )}
-                        </tbody>
-                    </table>
-                </div>
+                                                </td>
+                                                <td className="px-4 py-3 text-center text-xs font-bold text-gray-700">
+                                                    {formatDateKey(row.lastAttendanceDate)}
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="outline"
+                                                        onClick={() => {
+                                                            setDetailEmployeeId(row.userId);
+                                                            setDetailViewFilter("all_workdays");
+                                                        }}
+                                                        className="h-8 text-xs font-bold gap-1 border-indigo-200 text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+                                                    >
+                                                        <Eye className="h-3.5 w-3.5" />
+                                                        Lihat Bukti
+                                                    </Button>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
 
                 {/* Legend Footer */}
                 <div className="px-4 py-3 bg-gray-50 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500">
@@ -1391,21 +2039,28 @@ export default function AttendanceDiligenceTab({
                 </div>
             </div>
 
-            {/* Modal Detail Per Hari Untuk Karyawan Terpilih */}
+            {/* Modal Detail Per Hari & Bukti Foto (dari Tabel Ringkas) */}
             <Dialog
                 open={detailEmployee !== null}
                 onOpenChange={(open) => {
                     if (!open) setDetailEmployeeId(null);
                 }}
             >
-                <DialogContent className="max-w-4xl max-h-[88vh] flex flex-col">
+                <DialogContent className="max-w-5xl max-h-[90vh] flex flex-col">
                     <DialogHeader>
-                        <DialogTitle className="text-lg font-black text-gray-900 flex items-center gap-2">
+                        <DialogTitle className="text-lg font-black text-gray-900 flex flex-wrap items-center gap-2">
                             <UserCheck className="h-5 w-5 text-indigo-600" />
-                            Rincian Absensi Harian — {detailEmployee?.nama}
+                            <span>{detailEmployee?.nama}</span>
+                            <span className="text-gray-300">|</span>
+                            <span className="text-sm font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
+                                {detailEmployee?.dept}
+                            </span>
+                            <span className="ml-auto text-sm font-black bg-slate-900 text-white px-3 py-1 rounded-lg">
+                                Kehadiran {detailEmployee?.weekdayPresentDays} / {detailEmployee?.totalWorkdaysRef} Hari ({detailEmployee?.attendanceRate}%)
+                            </span>
                         </DialogTitle>
                         <DialogDescription className="text-xs">
-                            {detailEmployee?.dept} • NIK: {detailEmployee?.nik} • Periode:{" "}
+                            NIK: {detailEmployee?.nik} • Periode:{" "}
                             <strong>{formatDateKey(effectiveStartKey, "d MMM yyyy")}</strong> s/d{" "}
                             <strong>{formatDateKey(effectiveEndKey, "d MMM yyyy")}</strong>
                         </DialogDescription>
@@ -1413,44 +2068,52 @@ export default function AttendanceDiligenceTab({
 
                     {detailEmployee && (
                         <>
-                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 py-2">
-                                <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5 text-center">
+                            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 py-2">
+                                <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2 text-center">
                                     <div className="text-[10px] font-bold text-emerald-700 uppercase">
                                         Hadir Kerja
                                     </div>
-                                    <div className="text-base font-black text-emerald-900">
+                                    <div className="text-sm font-black text-emerald-900">
                                         {detailEmployee.weekdayPresentDays} / {detailEmployee.totalWorkdaysRef}
                                     </div>
                                 </div>
-                                <div className="bg-blue-50 border border-blue-200 rounded-lg p-2.5 text-center">
+                                <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-2 text-center">
+                                    <div className="text-[10px] font-bold text-indigo-700 uppercase">
+                                        Bukti Foto
+                                    </div>
+                                    <div className="text-sm font-black text-indigo-900">
+                                        {detailEmployee.photoProofDays} hari
+                                    </div>
+                                </div>
+                                <div className="bg-blue-50 border border-blue-200 rounded-lg p-2 text-center">
                                     <div className="text-[10px] font-bold text-blue-700 uppercase">
                                         Tepat Waktu
                                     </div>
-                                    <div className="text-base font-black text-blue-900">
+                                    <div className="text-sm font-black text-blue-900">
                                         {detailEmployee.onTimeDays} hari
                                     </div>
                                 </div>
-                                <div className="bg-amber-50 border border-amber-200 rounded-lg p-2.5 text-center">
+                                <div className="bg-amber-50 border border-amber-200 rounded-lg p-2 text-center">
                                     <div className="text-[10px] font-bold text-amber-700 uppercase">
                                         Telat
                                     </div>
-                                    <div className="text-base font-black text-amber-900">
+                                    <div className="text-sm font-black text-amber-900">
                                         {detailEmployee.lateDays} hari
                                     </div>
                                 </div>
-                                <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-2.5 text-center">
-                                    <div className="text-[10px] font-bold text-indigo-700 uppercase">
-                                        Absen Lengkap
+                                <div className="bg-slate-50 border border-slate-200 rounded-lg p-2 text-center">
+                                    <div className="text-[10px] font-bold text-slate-700 uppercase">
+                                        Lengkap In/Out
                                     </div>
-                                    <div className="text-base font-black text-indigo-900">
+                                    <div className="text-sm font-black text-slate-900">
                                         {detailEmployee.completeTapDays} hari
                                     </div>
                                 </div>
-                                <div className="bg-rose-50 border border-rose-200 rounded-lg p-2.5 text-center">
+                                <div className="bg-rose-50 border border-rose-200 rounded-lg p-2 text-center">
                                     <div className="text-[10px] font-bold text-rose-700 uppercase">
                                         Tidak Absen
                                     </div>
-                                    <div className="text-base font-black text-rose-900">
+                                    <div className="text-sm font-black text-rose-900">
                                         {detailEmployee.missedWorkdays} hari
                                     </div>
                                 </div>
@@ -1486,121 +2149,53 @@ export default function AttendanceDiligenceTab({
                                 </span>
                             </div>
 
-                            <div className="flex-1 overflow-y-auto border border-gray-200 rounded-lg">
-                                <table className="w-full text-xs text-left whitespace-nowrap">
-                                    <thead className="bg-gray-50 text-gray-600 font-bold uppercase text-[10px] sticky top-0 border-b">
-                                        <tr>
-                                            <th className="px-3 py-2.5">HARI &amp; TANGGAL</th>
-                                            <th className="px-3 py-2.5 text-center">STATUS</th>
-                                            <th className="px-3 py-2.5 text-center">MASUK</th>
-                                            <th className="px-3 py-2.5 text-center">PULANG</th>
-                                            <th className="px-3 py-2.5 text-center">KELENGKAPAN</th>
-                                            <th className="px-3 py-2.5">SHIFT / CATATAN</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-gray-100">
-                                        {detailDaysList.map((d) => (
-                                            <tr
-                                                key={d.dateKey}
-                                                className={
-                                                    d.statusType === "absent"
-                                                        ? "bg-rose-50/30"
-                                                        : d.statusType === "weekend_present"
-                                                        ? "bg-orange-50/30"
-                                                        : "hover:bg-gray-50"
-                                                }
-                                            >
-                                                <td className="px-3 py-2 font-bold text-gray-800">
-                                                    {d.dayLabel}
-                                                </td>
-                                                <td className="px-3 py-2 text-center">
-                                                    {d.statusType === "ontime" && (
-                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                                                            <CheckCircle2 className="h-3 w-3" />
-                                                            Tepat Waktu
-                                                        </span>
-                                                    )}
-                                                    {d.statusType === "late" && (
-                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
-                                                            <Clock className="h-3 w-3" />
-                                                            Telat
-                                                        </span>
-                                                    )}
-                                                    {d.statusType === "weekend_present" && (
-                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 text-orange-800">
-                                                            Weekend / Lembur
-                                                        </span>
-                                                    )}
-                                                    {d.statusType === "sick" && (
-                                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800">
-                                                            Sakit
-                                                        </span>
-                                                    )}
-                                                    {d.statusType === "permission" && (
-                                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800">
-                                                            Izin
-                                                        </span>
-                                                    )}
-                                                    {d.statusType === "cuti" && (
-                                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-100 text-teal-800">
-                                                            Cuti
-                                                        </span>
-                                                    )}
-                                                    {d.statusType === "off" && (
-                                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-gray-100 text-gray-600">
-                                                            Off / Libur
-                                                        </span>
-                                                    )}
-                                                    {d.statusType === "absent" && (
-                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700">
-                                                            <XCircle className="h-3 w-3" />
-                                                            Tidak Absen
-                                                        </span>
-                                                    )}
-                                                </td>
-                                                <td className="px-3 py-2 text-center font-mono font-bold text-emerald-700">
-                                                    {d.checkInStr}
-                                                </td>
-                                                <td className="px-3 py-2 text-center font-mono font-bold text-rose-700">
-                                                    {d.checkOutStr}
-                                                </td>
-                                                <td className="px-3 py-2 text-center">
-                                                    {d.isCompleteTap ? (
-                                                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
-                                                            Lengkap
-                                                        </span>
-                                                    ) : d.isOngoingToday ? (
-                                                        <span className="text-[10px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">
-                                                            Sedang Kerja
-                                                        </span>
-                                                    ) : d.isForgotCheckOut ? (
-                                                        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
-                                                            <AlertTriangle className="h-3 w-3" />
-                                                            Lupa Pulang
-                                                        </span>
-                                                    ) : (
-                                                        <span className="text-gray-300">-</span>
-                                                    )}
-                                                </td>
-                                                <td className="px-3 py-2 text-gray-600 max-w-[240px] truncate" title={d.notes || d.shiftName}>
-                                                    {d.shiftName !== "-" ? (
-                                                        <span className="font-semibold text-gray-800 mr-1.5">
-                                                            {d.shiftName}
-                                                        </span>
-                                                    ) : null}
-                                                    {d.notes && (
-                                                        <span className="text-gray-500 italic">
-                                                            {d.notes}
-                                                        </span>
-                                                    )}
-                                                    {d.shiftName === "-" && !d.notes && "-"}
-                                                </td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
+                            <div className="flex-1 min-h-0">
+                                {renderProofTable(detailEmployee, detailDaysList, "max-h-[52vh]")}
                             </div>
                         </>
+                    )}
+                </DialogContent>
+            </Dialog>
+
+            {/* Lightbox Preview Foto Bukti Absensi */}
+            <Dialog
+                open={lightboxPhoto !== null}
+                onOpenChange={(open) => {
+                    if (!open) setLightboxPhoto(null);
+                }}
+            >
+                <DialogContent className="sm:max-w-lg bg-white rounded-xl p-5">
+                    <DialogHeader>
+                        <DialogTitle className="text-base font-black text-gray-900 flex items-center gap-2">
+                            <Camera className="h-4 w-4 text-indigo-600" />
+                            {lightboxPhoto?.photoLabel}
+                        </DialogTitle>
+                        <DialogDescription className="text-xs">
+                            <strong>{lightboxPhoto?.employeeName}</strong> ({lightboxPhoto?.dept}) •{" "}
+                            {lightboxPhoto?.dayLabel}
+                        </DialogDescription>
+                    </DialogHeader>
+                    {lightboxPhoto && (
+                        <div className="space-y-3 mt-1">
+                            <div className="rounded-xl overflow-hidden border border-gray-200 bg-slate-100 flex items-center justify-center max-h-[65vh]">
+                                <img
+                                    src={lightboxPhoto.photoUrl}
+                                    alt={lightboxPhoto.photoLabel}
+                                    className="w-full h-full max-h-[65vh] object-contain"
+                                />
+                            </div>
+                            <div className="bg-slate-50 rounded-lg p-3 border border-slate-200 text-xs space-y-1">
+                                <div className="font-bold text-slate-800">
+                                    {lightboxPhoto.timeStr}
+                                </div>
+                                {lightboxPhoto.locationStr && (
+                                    <div className="text-slate-600 flex items-start gap-1">
+                                        <MapPin className="h-3.5 w-3.5 text-slate-400 mt-0.5 shrink-0" />
+                                        <span>{lightboxPhoto.locationStr}</span>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
                     )}
                 </DialogContent>
             </Dialog>
