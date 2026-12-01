@@ -4200,7 +4200,7 @@ export function registerRoutes(app: Express) {
   // POST: Bulk import/update attendance from fingerprint text/file
   app.post("/api/admin/attendance/bulk-import", isAdmin, async (req: Request, res: Response) => {
     try {
-      const { items, mode = "fill_missing" } = req.body || {};
+      const { items, mode = "insert_only" } = req.body || {};
       if (!Array.isArray(items) || items.length === 0) {
         return res.status(400).json({ message: "Tidak ada data absensi untuk diimport" });
       }
@@ -4259,7 +4259,25 @@ export function registerRoutes(app: Express) {
             notes: existing.notes ?? null,
           };
 
-          if (mode === "fill_missing") {
+          if (mode === "insert_only") {
+            // Hanya tambahkan absensi pada tanggal yang BELUM ada datanya sama sekali.
+            // Tanggal yang sudah punya absensi (baik tgl sebelumnya maupun tgl sesudahnya) TIDAK ditimpa.
+            const hasExistingAttendance =
+              Boolean(existing.checkIn) ||
+              Boolean(existing.checkOut) ||
+              ["present", "late", "sick", "permission", "cuti", "off"].includes(existing.status || "");
+            if (hasExistingAttendance) {
+              skipped++;
+              continue;
+            }
+            const patch: any = { status };
+            if (checkInDate) patch.checkIn = checkInDate;
+            if (checkOutDate) patch.checkOut = checkOutDate;
+            if (notes) patch.notes = notes;
+            await db.update(attendance).set(patch).where(eq(attendance.id, existing.id));
+            operations.push({ action: "restore", id: existing.id, prev: prevSnapshot });
+            updated++;
+          } else if (mode === "fill_missing") {
             const hasStatus = ["sick", "permission", "cuti", "off"].includes(existing.status || "");
             const hasFullClock = !!(existing.checkIn && existing.checkOut);
             if (hasStatus || hasFullClock) {

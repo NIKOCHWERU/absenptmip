@@ -547,7 +547,7 @@ export default function RecapPage() {
     // State & Parser untuk Import / Update Massal Absensi dari Fingerprint
     const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
     const [bulkImportText, setBulkImportText] = useState("");
-    const [bulkImportMode, setBulkImportMode] = useState<"fill_missing" | "overwrite_all">("fill_missing");
+    const [bulkImportMode, setBulkImportMode] = useState<"insert_only" | "fill_missing" | "overwrite_all">("insert_only");
     const [isBulkImporting, setIsBulkImporting] = useState(false);
 
     const parsedBulkImport = useMemo(() => {
@@ -5690,6 +5690,10 @@ const compressBlobToThumbnailBase64 = (blob: Blob, maxW = 160, maxH = 140, quali
                     namaPt={namaPt}
                     isAdminUser={isAdminUser}
                     isResignedUser={isResignedUser}
+                    onOpenBulkImport={() => setIsBulkImportOpen(true)}
+                    bulkUndoStatus={bulkUndoStatus}
+                    onUndoBulkImport={handleUndoBulkImport}
+                    isUndoingBulkImport={isUndoingBulkImport}
                 />
             )}
         </div>
@@ -6447,6 +6451,20 @@ const compressBlobToThumbnailBase64 = (blob: Blob, maxW = 160, maxH = 140, quali
 
                         <div className="space-y-1.5">
                             <Label className="text-xs font-bold text-slate-700">3. Mode Update Database</Label>
+                            <div className="grid grid-cols-1 gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setBulkImportMode("insert_only")}
+                                    className={`text-left p-3 rounded-xl border text-xs transition-all cursor-pointer ${
+                                        bulkImportMode === "insert_only"
+                                            ? "bg-emerald-50 border-emerald-500 text-emerald-950 ring-1 ring-emerald-500"
+                                            : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
+                                    }`}
+                                >
+                                    <div className="font-extrabold">🛡️ Hanya Tambahkan Tanggal yang Belum Ada Absensi (Default &amp; Paling Aman)</div>
+                                    <div className="text-[11px] opacity-85 mt-0.5">Hanya mengisi tanggal yang benar-benar belum ada data absensi (misal tgl 10 &amp; tgl 12 sudah ada, maka hanya tgl 11 yang ditambahkan; tgl 10 &amp; tgl 12 tetap utuh dan tidak ditimpa sama sekali).</div>
+                                </button>
+                            </div>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                 <button
                                     type="button"
@@ -6457,8 +6475,8 @@ const compressBlobToThumbnailBase64 = (blob: Blob, maxW = 160, maxH = 140, quali
                                             : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
                                     }`}
                                 >
-                                    <div className="font-extrabold">✅ Hanya Lengkapi yang Kosong / Belum Pulang (Aman)</div>
-                                    <div className="text-[11px] opacity-80 mt-0.5">Mengisi tanggal yang masih Tidak Absen atau Belum Absen Pulang. Data absen yang sudah lengkap &amp; ada foto tidak ditimpa.</div>
+                                    <div className="font-extrabold">✅ Lengkapi yang Kosong &amp; Belum Pulang</div>
+                                    <div className="text-[11px] opacity-80 mt-0.5">Mengisi tanggal yang masih kosong dan melengkapi jam pulang yang belum terisi. Data lengkap tidak ditimpa.</div>
                                 </button>
                                 <button
                                     type="button"

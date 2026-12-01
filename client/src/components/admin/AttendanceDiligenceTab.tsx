@@ -26,6 +26,9 @@ import {
     Table as TableIcon,
     MapPin,
     FileDown,
+    Printer,
+    Upload,
+    RotateCcw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,7 +48,7 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { resolveFileUrl } from "@/lib/utils";
-import { exportDiligencePdf, DiligencePdfEmployee } from "@/lib/diligencePdfExport";
+import { exportDiligenceHtmlForPrint, DiligencePdfEmployee } from "@/lib/diligencePdfExport";
 
 interface AttendanceDiligenceTabProps {
     isActive: boolean;
@@ -55,6 +58,10 @@ interface AttendanceDiligenceTabProps {
     namaPt: string;
     isAdminUser: (u: any) => boolean;
     isResignedUser: (u: any) => boolean;
+    onOpenBulkImport?: () => void;
+    bulkUndoStatus?: { canUndo: boolean; timestamp?: string; inserted?: number; updated?: number };
+    onUndoBulkImport?: () => void;
+    isUndoingBulkImport?: boolean;
 }
 
 type PeriodMode = "all" | "range";
@@ -233,6 +240,10 @@ export default function AttendanceDiligenceTab({
     namaPt,
     isAdminUser,
     isResignedUser,
+    onOpenBulkImport,
+    bulkUndoStatus,
+    onUndoBulkImport,
+    isUndoingBulkImport,
 }: AttendanceDiligenceTabProps) {
     const { toast } = useToast();
     const todayKey = format(new Date(), "yyyy-MM-dd");
@@ -903,7 +914,8 @@ export default function AttendanceDiligenceTab({
         }
     };
 
-    const handleExportPdf = async (
+    const handleExportHtmlPrint = async (
+        action: "preview" | "download" = "preview",
         singleRow?: EmployeeDiligenceRow,
         singleRank?: number,
         explicitFilter?: "all_workdays" | "recorded_only"
@@ -916,22 +928,20 @@ export default function AttendanceDiligenceTab({
             if (targetRows.length === 0) {
                 toast({
                     title: "Tidak Ada Data",
-                    description: "Tidak ada karyawan untuk diekspor ke PDF.",
+                    description: "Tidak ada karyawan untuk diekspor.",
                     variant: "destructive",
                 });
                 return;
             }
 
             setIsExportingPdf(true);
-            setPdfProgress("Menyiapkan dokumen PDF...");
+            setPdfProgress("Menyiapkan dokumen HTML...");
 
             const periodTitle =
                 periodMode === "all"
                     ? `Keseluruhan Hari (${formatDateKey(effectiveStartKey, "d MMMM yyyy")} s/d ${formatDateKey(effectiveEndKey, "d MMMM yyyy")})`
                     : `${formatDateKey(effectiveStartKey, "d MMMM yyyy")} s/d ${formatDateKey(effectiveEndKey, "d MMMM yyyy")}`;
 
-            // For multi-employee long all-time exports (>45 workdays), use recorded days so PDF stays crisp and fast;
-            // for standard ranges or single-employee exports, include all workdays (present + absent) or explicit filter.
             const effectiveDayMode: "all_workdays" | "recorded_only" = explicitFilter
                 ? explicitFilter
                 : !singleRow && totalWorkdaysRef > 45
@@ -983,9 +993,9 @@ export default function AttendanceDiligenceTab({
                 periodMode === "all"
                     ? `Keseluruhan_${todayKey}`
                     : `${effectiveStartKey}_sd_${effectiveEndKey}`;
-            const fileName = `Bukti_Kehadiran_Kerajinan_${singkatanPt.replace(/\s+/g, "_")}${safeEmpName}_${periodSlug}.pdf`;
+            const fileName = `Bukti_Kehadiran_Kerajinan_${singkatanPt.replace(/\s+/g, "_")}${safeEmpName}_${periodSlug}.html`;
 
-            await exportDiligencePdf({
+            const result = await exportDiligenceHtmlForPrint({
                 employees: pdfEmployees,
                 company: {
                     namaPt,
@@ -1007,18 +1017,26 @@ export default function AttendanceDiligenceTab({
                         : "Belum ada data hadir",
                 },
                 fileName,
+                action,
                 onProgress: (msg) => setPdfProgress(msg),
             });
 
-            toast({
-                title: "Export PDF Berhasil",
-                description: `File ${fileName} berhasil diunduh lengkap dengan bukti & foto.`,
-            });
+            if (result.openedInTab) {
+                toast({
+                    title: "Preview HTML Siap Cetak PDF",
+                    description: "Tab HTML telah dibuka. Klik tombol 'Print / Simpan PDF (Ctrl+P)' untuk menyimpan ke PDF.",
+                });
+            } else {
+                toast({
+                    title: "File HTML Berhasil Diunduh",
+                    description: `Buka ${result.fileName} di browser lalu tekan Ctrl+P (Save as PDF).`,
+                });
+            }
         } catch (err: any) {
-            console.error("Gagal export PDF kerajinan:", err);
+            console.error("Gagal export HTML kerajinan:", err);
             toast({
-                title: "Gagal Export PDF",
-                description: err?.message || "Terjadi kesalahan saat menyusun PDF.",
+                title: "Gagal Export HTML",
+                description: err?.message || "Terjadi kesalahan saat menyusun dokumen HTML.",
                 variant: "destructive",
             });
         } finally {
@@ -1367,15 +1385,53 @@ export default function AttendanceDiligenceTab({
                             </button>
                         </div>
 
+                        {onOpenBulkImport && (
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={onOpenBulkImport}
+                                className="gap-1.5 bg-cyan-50 hover:bg-cyan-100 border-cyan-300 text-cyan-800 font-bold h-9 text-xs shadow-sm cursor-pointer"
+                                title="Import / Sync Fingerprint (hanya menambahkan tanggal absensi yang belum ada, tidak menimpa data yang sudah ada)"
+                            >
+                                <Upload className="h-3.5 w-3.5 text-cyan-700" />
+                                Import / Sync Fingerprint
+                            </Button>
+                        )}
+                        {bulkUndoStatus?.canUndo && onUndoBulkImport && (
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={onUndoBulkImport}
+                                disabled={isUndoingBulkImport}
+                                className="gap-1.5 bg-rose-50 hover:bg-rose-100 border-rose-300 text-rose-700 font-bold h-9 text-xs shadow-sm cursor-pointer"
+                                title="Kembalikan data absensi ke kondisi sebelum Import Fingerprint terakhir"
+                            >
+                                <RotateCcw className="h-3.5 w-3.5 text-rose-600" />
+                                {isUndoingBulkImport ? "Mengembalikan..." : "Undo Import"}
+                            </Button>
+                        )}
+
                         <Button
                             type="button"
-                            onClick={() => handleExportPdf()}
+                            onClick={() => handleExportHtmlPrint("preview")}
                             disabled={isExportingPdf || isLoadingAttendance || filteredAndSortedRows.length === 0}
                             className="gap-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold h-9 text-xs shadow-sm cursor-pointer"
-                            title="Unduh laporan PDF rapi berisi ringkasan & bukti foto kehadiran per karyawan"
+                            title="Buka preview HTML rapi berisi bukti & foto, lalu klik Print / Simpan PDF (Ctrl+P)"
                         >
-                            <FileDown className="h-3.5 w-3.5" />
-                            {isExportingPdf ? (pdfProgress || "Menyusun PDF...") : "Export PDF (Bukti & Foto)"}
+                            <Printer className="h-3.5 w-3.5" />
+                            {isExportingPdf ? (pdfProgress || "Menyusun HTML...") : "Export HTML & Print PDF"}
+                        </Button>
+
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => handleExportHtmlPrint("download")}
+                            disabled={isExportingPdf || isLoadingAttendance || filteredAndSortedRows.length === 0}
+                            className="gap-1.5 bg-white hover:bg-indigo-50 border-indigo-300 text-indigo-700 font-bold h-9 text-xs shadow-sm cursor-pointer"
+                            title="Unduh file .html mandiri (bisa dibuka offline & di-print ke PDF kapan saja)"
+                        >
+                            <FileDown className="h-3.5 w-3.5 text-indigo-600" />
+                            Unduh HTML
                         </Button>
 
                         <Button
@@ -1777,12 +1833,12 @@ export default function AttendanceDiligenceTab({
                                                         size="sm"
                                                         variant="outline"
                                                         disabled={isExportingPdf}
-                                                        onClick={() => handleExportPdf(row, idx + 1, cardDayFilter)}
+                                                        onClick={() => handleExportHtmlPrint("preview", row, idx + 1, cardDayFilter)}
                                                         className="h-10 px-3 text-xs font-bold gap-1.5 bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100 cursor-pointer"
-                                                        title={`Export PDF bukti kehadiran & foto khusus ${row.nama}`}
+                                                        title={`Buka HTML & Print PDF bukti kehadiran + foto khusus ${row.nama}`}
                                                     >
-                                                        <FileDown className="h-3.5 w-3.5" />
-                                                        PDF
+                                                        <Printer className="h-3.5 w-3.5" />
+                                                        HTML / PDF
                                                     </Button>
 
                                                     <Button
@@ -2308,7 +2364,8 @@ export default function AttendanceDiligenceTab({
                                             const rankIdx = filteredAndSortedRows.findIndex(
                                                 (r) => r.userId === detailEmployee.userId
                                             );
-                                            handleExportPdf(
+                                            handleExportHtmlPrint(
+                                                "preview",
                                                 detailEmployee,
                                                 rankIdx >= 0 ? rankIdx + 1 : 1,
                                                 detailViewFilter
@@ -2316,8 +2373,8 @@ export default function AttendanceDiligenceTab({
                                         }}
                                         className="h-8 text-xs font-bold gap-1.5 bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
                                     >
-                                        <FileDown className="h-3.5 w-3.5" />
-                                        {isExportingPdf ? (pdfProgress || "Menyusun PDF...") : "Export PDF (+ Foto)"}
+                                        <Printer className="h-3.5 w-3.5" />
+                                        {isExportingPdf ? (pdfProgress || "Menyusun HTML...") : "HTML & Print PDF"}
                                     </Button>
                                 </div>
                             </div>

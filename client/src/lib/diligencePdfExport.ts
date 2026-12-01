@@ -76,6 +76,7 @@ export interface DiligencePdfExportParams {
         topRatio: string;
     };
     fileName: string;
+    action?: "preview" | "download";
     onProgress?: (msg: string) => void;
 }
 
@@ -89,26 +90,11 @@ const escapeHtml = (str: string | null | undefined): string => {
         .replace(/'/g, "&#39;");
 };
 
-const loadHtml2PdfLib = (): Promise<any> => {
-    return new Promise((resolve, reject) => {
-        if ((window as any).html2pdf) {
-            resolve((window as any).html2pdf);
-            return;
-        }
-        const script = document.createElement("script");
-        script.src =
-            "https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js";
-        script.onload = () => resolve((window as any).html2pdf);
-        script.onerror = () => reject(new Error("Gagal memuat library PDF (html2pdf)"));
-        document.head.appendChild(script);
-    });
-};
-
 const compressBlobToBase64 = (
     blob: Blob,
-    maxW = 150,
-    maxH = 170,
-    quality = 0.78
+    maxW = 200,
+    maxH = 220,
+    quality = 0.85
 ): Promise<string> => {
     return new Promise((resolve) => {
         const img = new Image();
@@ -156,9 +142,9 @@ const compressBlobToBase64 = (
 
 const fetchImageAsBase64 = async (
     rawUrl: string | null | undefined,
-    maxW = 150,
-    maxH = 170,
-    quality = 0.78
+    maxW = 200,
+    maxH = 220,
+    quality = 0.85
 ): Promise<string> => {
     if (!rawUrl) return "";
     if (rawUrl.startsWith("data:image")) return rawUrl;
@@ -189,7 +175,7 @@ const fetchImageAsBase64 = async (
     return "";
 };
 
-const triggerPdfDownload = (blob: Blob, fileName: string) => {
+const triggerFileDownload = (blob: Blob, fileName: string) => {
     const blobUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.style.display = "none";
@@ -241,17 +227,103 @@ const getStatusBadgeHtml = (statusType: DiligencePdfDayItem["statusType"]): stri
     }
 };
 
-const buildPdfStyles = (themeColor: string) => `
-    * { box-sizing: border-box; }
-    .pdf-section {
-        width: 1047px;
-        background: #ffffff;
+const buildPrintStyles = (themeColor: string) => `
+    @page {
+        size: A4 landscape;
+        margin: 8mm 10mm;
+    }
+    * {
+        box-sizing: border-box;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+    }
+    html, body {
+        margin: 0;
+        padding: 0;
+        background: #e2e8f0;
         color: #0f172a;
         font-family: 'Segoe UI', Arial, Helvetica, sans-serif;
         font-size: 11px;
         line-height: 1.4;
-        padding: 4px 2px 10px 2px;
     }
+
+    /* Non-printable Floating Toolbar */
+    .print-toolbar {
+        position: sticky;
+        top: 0;
+        z-index: 999;
+        background: #0f172a;
+        color: #ffffff;
+        padding: 10px 20px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        box-shadow: 0 4px 16px rgba(15, 23, 42, 0.25);
+    }
+    .tb-title {
+        font-size: 13px;
+        font-weight: 800;
+        letter-spacing: 0.2px;
+    }
+    .tb-sub {
+        font-size: 11px;
+        color: #94a3b8;
+        margin-top: 2px;
+    }
+    .tb-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+    }
+    .tb-btn {
+        border: none;
+        border-radius: 8px;
+        padding: 8px 16px;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        transition: opacity 0.15s;
+    }
+    .tb-btn:hover { opacity: 0.92; }
+    .tb-btn-print {
+        background: #e11d48;
+        color: #ffffff;
+    }
+    .tb-btn-download {
+        background: #4f46e5;
+        color: #ffffff;
+    }
+
+    .pages-wrap {
+        max-width: 1120px;
+        margin: 18px auto 36px auto;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+        padding: 0 12px;
+    }
+
+    .pdf-section {
+        width: 100%;
+        background: #ffffff;
+        color: #0f172a;
+        padding: 18px 22px;
+        border-radius: 10px;
+        box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+        page-break-after: always;
+        break-after: page;
+    }
+    .pdf-section:last-child {
+        page-break-after: auto;
+        break-after: auto;
+    }
+
     .letterhead {
         display: flex;
         align-items: center;
@@ -331,6 +403,8 @@ const buildPdfStyles = (themeColor: string) => `
         display: flex;
         gap: 10px;
         margin-bottom: 12px;
+        page-break-inside: avoid;
+        break-inside: avoid;
     }
     .kpi-card {
         flex: 1;
@@ -470,6 +544,9 @@ const buildPdfStyles = (themeColor: string) => `
         border-collapse: collapse;
         font-size: 10px;
     }
+    table.pdf-table thead {
+        display: table-header-group;
+    }
     table.pdf-table thead th {
         background: #0f172a;
         color: #ffffff;
@@ -531,8 +608,8 @@ const buildPdfStyles = (themeColor: string) => `
         break-inside: avoid;
     }
     .photo-card img {
-        width: 44px;
-        height: 52px;
+        width: 48px;
+        height: 58px;
         object-fit: cover;
         border-radius: 3px;
         display: block;
@@ -576,6 +653,26 @@ const buildPdfStyles = (themeColor: string) => `
         justify-content: space-between;
         font-size: 8.5px;
         color: #64748b;
+    }
+
+    @media print {
+        html, body {
+            background: #ffffff !important;
+        }
+        .no-print {
+            display: none !important;
+        }
+        .pages-wrap {
+            max-width: none !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            gap: 0 !important;
+        }
+        .pdf-section {
+            padding: 0 !important;
+            border-radius: 0 !important;
+            box-shadow: none !important;
+        }
     }
 `;
 
@@ -622,7 +719,7 @@ const buildSummarySectionHtml = (
         .join("");
 
     return `
-        <div class="pdf-section">
+        <section class="pdf-section">
             <div class="letterhead">
                 <div class="lh-left">
                     ${logoBase64 ? `<img src="${logoBase64}" class="lh-logo" alt="Logo" />` : ""}
@@ -692,7 +789,7 @@ const buildSummarySectionHtml = (
                 <span>Halaman Ringkasan — Rincian bukti foto &amp; harian per karyawan tersedia pada halaman berikutnya.</span>
                 <span>Dicetak: ${escapeHtml(printedAtStr)} WIB • ${escapeHtml(company.namaPt)}</span>
             </div>
-        </div>
+        </section>
     `;
 };
 
@@ -793,7 +890,7 @@ const buildEmployeeSectionHtml = (
                   .join("");
 
     return `
-        <div class="pdf-section">
+        <section class="pdf-section">
             <div class="letterhead">
                 <div class="lh-left">
                     ${logoBase64 ? `<img src="${logoBase64}" class="lh-logo" alt="Logo" />` : ""}
@@ -868,7 +965,7 @@ const buildEmployeeSectionHtml = (
                         <th style="width:105px;">STATUS</th>
                         <th style="width:58px;">MASUK</th>
                         <th style="width:58px;">PULANG</th>
-                        <th style="width:175px;">BUKTI FOTO ABSEN</th>
+                        <th style="width:185px;">BUKTI FOTO ABSEN</th>
                         <th style="width:86px;">KELENGKAPAN</th>
                         <th class="left">SHIFT / LOKASI / CATATAN</th>
                     </tr>
@@ -882,25 +979,23 @@ const buildEmployeeSectionHtml = (
                 <span>Bukti Kehadiran: <strong>${escapeHtml(emp.nama)}</strong> (${escapeHtml(emp.dept)}) — Hadir ${emp.weekdayPresentDays} / ${emp.totalWorkdaysRef} Hari (${emp.attendanceRate}%)</span>
                 <span>Dicetak: ${escapeHtml(printedAtStr)} WIB • ${escapeHtml(company.namaPt)}</span>
             </div>
-        </div>
+        </section>
     `;
 };
 
-export async function exportDiligencePdf(params: DiligencePdfExportParams): Promise<void> {
-    const { employees, company, fileName, onProgress } = params;
+export async function exportDiligenceHtmlForPrint(
+    params: DiligencePdfExportParams
+): Promise<{ openedInTab: boolean; fileName: string }> {
+    const { employees, company, fileName, action = "preview", onProgress } = params;
     if (employees.length === 0) {
-        throw new Error("Tidak ada data karyawan untuk diekspor ke PDF.");
+        throw new Error("Tidak ada data karyawan untuk diekspor.");
     }
-
-    onProgress?.("Memuat modul PDF...");
-    const html2pdfLib = await loadHtml2PdfLib();
 
     onProgress?.("Memuat logo perusahaan...");
     const logoBase64 = company.logoUrl
-        ? await fetchImageAsBase64(company.logoUrl, 160, 160, 0.9)
+        ? await fetchImageAsBase64(company.logoUrl, 180, 180, 0.92)
         : "";
 
-    // Collect all unique attendance photo URLs
     const photoSet = new Set<string>();
     for (const emp of employees) {
         for (const d of emp.days) {
@@ -920,107 +1015,87 @@ export async function exportDiligencePdf(params: DiligencePdfExportParams): Prom
         );
         await Promise.all(
             chunk.map(async (rawUrl) => {
-                const b64 = await fetchImageAsBase64(rawUrl, 150, 170, 0.78);
+                const b64 = await fetchImageAsBase64(rawUrl, 200, 220, 0.85);
                 if (b64) imageCache[rawUrl] = b64;
             })
         );
     }
 
+    onProgress?.("Menyusun dokumen HTML siap cetak...");
     const printedAtStr = format(new Date(), "d MMMM yyyy, HH:mm", { locale: id });
-    const styleBlock = `<style>${buildPdfStyles(company.themeColor || "#1e3a8a")}</style>`;
+    const htmlFileName = fileName.endsWith(".html")
+        ? fileName
+        : fileName.replace(/\.pdf$/i, "") + ".html";
 
-    const sectionHtmls: string[] = [];
+    const sections: string[] = [];
     if (employees.length > 1) {
-        sectionHtmls.push(buildSummarySectionHtml(params, logoBase64, printedAtStr));
+        sections.push(buildSummarySectionHtml(params, logoBase64, printedAtStr));
     }
     for (const emp of employees) {
-        sectionHtmls.push(
+        sections.push(
             buildEmployeeSectionHtml(emp, params, logoBase64, imageCache, printedAtStr)
         );
     }
 
-    const savedScrollX = window.scrollX;
-    const savedScrollY = window.scrollY;
-    window.scrollTo(0, 0);
+    const docTitle = escapeHtml(htmlFileName.replace(/\.html$/i, ""));
+    const fullHtml = `<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${docTitle}</title>
+    <style>${buildPrintStyles(company.themeColor || "#1e3a8a")}</style>
+</head>
+<body>
+    <div class="print-toolbar no-print">
+        <div>
+            <div class="tb-title">📄 Preview HTML — Bukti Kehadiran &amp; Foto (${employees.length} Karyawan)</div>
+            <div class="tb-sub">Klik <strong>Print / Simpan PDF</strong> lalu pilih <em>Save as PDF</em> &amp; aktifkan <em>Background graphics</em> agar hasil PDF tajam &amp; rapi.</div>
+        </div>
+        <div class="tb-actions">
+            <button type="button" class="tb-btn tb-btn-print" onclick="window.print()">🖨️ Print / Simpan PDF (Ctrl+P)</button>
+            <button type="button" class="tb-btn tb-btn-download" onclick="downloadSelfHtml()">💾 Unduh File HTML</button>
+        </div>
+    </div>
 
-    const hostContainer = document.createElement("div");
-    hostContainer.style.position = "fixed";
-    hostContainer.style.left = "0";
-    hostContainer.style.top = "0";
-    hostContainer.style.width = "1047px";
-    hostContainer.style.backgroundColor = "#ffffff";
-    hostContainer.style.zIndex = "-9999";
-    hostContainer.style.opacity = "0";
-    hostContainer.style.pointerEvents = "none";
-    document.body.appendChild(hostContainer);
+    <div class="pages-wrap">
+        ${sections.join("\n")}
+    </div>
 
-    try {
-        const opt = {
-            margin: [7, 10, 7, 10],
-            filename: fileName,
-            image: { type: "jpeg", quality: 0.95 },
-            html2canvas: {
-                scale: 2,
-                useCORS: true,
-                logging: false,
-                scrollX: 0,
-                scrollY: 0,
-                letterRendering: true,
-            },
-            jsPDF: {
-                unit: "mm",
-                format: "a4",
-                orientation: "landscape",
-                compress: true,
-            },
-            pagebreak: {
-                mode: ["css", "legacy"],
-                avoid: ["tr", ".emp-banner", ".stat-grid", ".kpi-grid", ".photo-card"],
-            },
-        };
-
-        const createSectionEl = async (html: string): Promise<HTMLDivElement> => {
-            const el = document.createElement("div");
-            el.style.width = "1047px";
-            el.style.backgroundColor = "#ffffff";
-            el.innerHTML = styleBlock + html;
-            hostContainer.innerHTML = "";
-            hostContainer.appendChild(el);
-
-            const imgs = Array.from(el.querySelectorAll("img"));
-            await Promise.all(
-                imgs.map((img) => {
-                    if (img.complete) return Promise.resolve();
-                    return new Promise((res) => {
-                        img.onload = res;
-                        img.onerror = res;
-                    });
-                })
-            );
-            return el;
-        };
-
-        onProgress?.(`Menyusun PDF (1/${sectionHtmls.length})...`);
-        const firstEl = await createSectionEl(sectionHtmls[0]);
-        let w = html2pdfLib().set(opt).from(firstEl).toContainer().toCanvas().toImg().toPdf();
-        await w;
-
-        // Render section-by-section sequentially so html2canvas never exceeds max browser canvas height
-        for (let i = 1; i < sectionHtmls.length; i++) {
-            onProgress?.(`Menyusun PDF (${i + 1}/${sectionHtmls.length})...`);
-            const pdf = await w.get("pdf");
-            pdf.addPage();
-            const nextEl = await createSectionEl(sectionHtmls[i]);
-            w = w.from(nextEl).toContainer().toCanvas().toImg().toPdf();
-            await w;
+    <script>
+        function downloadSelfHtml() {
+            var htmlStr = "<!DOCTYPE html>\\n" + document.documentElement.outerHTML;
+            var blob = new Blob([htmlStr], { type: "text/html;charset=utf-8" });
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement("a");
+            a.href = url;
+            a.download = ${JSON.stringify(htmlFileName)};
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(function() {
+                if (a.parentNode) a.parentNode.removeChild(a);
+                URL.revokeObjectURL(url);
+            }, 5000);
         }
+    </script>
+</body>
+</html>`;
 
-        const pdfBlob: Blob = await w.output("blob");
-        triggerPdfDownload(pdfBlob, fileName);
-    } finally {
-        if (hostContainer.parentNode) {
-            hostContainer.parentNode.removeChild(hostContainer);
-        }
-        window.scrollTo(savedScrollX, savedScrollY);
+    const blob = new Blob([fullHtml], { type: "text/html;charset=utf-8" });
+
+    if (action === "download") {
+        triggerFileDownload(blob, htmlFileName);
+        return { openedInTab: false, fileName: htmlFileName };
     }
+
+    // Open in new tab so user can review & print manually to PDF
+    const blobUrl = URL.createObjectURL(blob);
+    const win = window.open(blobUrl, "_blank");
+    if (win) {
+        return { openedInTab: true, fileName: htmlFileName };
+    }
+
+    // Fallback if popup blocked: download HTML file directly
+    triggerFileDownload(blob, htmlFileName);
+    return { openedInTab: false, fileName: htmlFileName };
 }
