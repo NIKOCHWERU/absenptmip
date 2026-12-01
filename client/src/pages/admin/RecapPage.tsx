@@ -6,7 +6,7 @@ import React, { useState, useEffect, Fragment, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ChevronLeft, ChevronRight, FileDown, ArrowLeft, Search, ArrowUpDown, MessageSquare, Plus, Edit2, Trash2, Camera, Image as ImageIcon, FileSpreadsheet, Calendar, Users, Clock, CheckCircle2, Printer, Eye, FileCode, RotateCcw, Check, Download, Upload } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileDown, ArrowLeft, Search, ArrowUpDown, MessageSquare, Plus, Edit2, Trash2, Camera, Image as ImageIcon, FileSpreadsheet, Calendar, Users, Clock, CheckCircle2, Printer, Eye, FileCode, RotateCcw, Check, Download, Upload, Award } from "lucide-react";
 import { useLocation } from "wouter";
 import { Input } from "@/components/ui/input";
 import { differenceInMinutes } from "date-fns";
@@ -18,6 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/hooks/use-auth";
 import { TimePicker24h } from "@/components/TimePicker24h";
 import { resolveFileUrl } from "@/lib/utils";
+import AttendanceDiligenceTab from "@/components/admin/AttendanceDiligenceTab";
 
 const loadHtml2Pdf = () => {
     return new Promise<any>((resolve, reject) => {
@@ -268,7 +269,7 @@ export default function RecapPage() {
     const [customEndDate, setCustomEndDate] = useState<string>(format(new Date(), 'yyyy-MM-dd'));
     const [pageSplitMode, setPageSplitMode] = useState<"split" | "combine">("split");
     const [viewMode, setViewMode] = useState<"detailed" | "summary">("detailed");
-    const [activeTab, setActiveTab] = useState<"rekap" | "ringkasan">("rekap");
+    const [activeTab, setActiveTab] = useState<"rekap" | "ringkasan" | "kerajinan">("rekap");
     const [ringkasanStartDate, setRingkasanStartDate] = useState<string>(format(new Date(new Date().getFullYear(), new Date().getMonth(), 1), 'yyyy-MM-dd'));
     const [ringkasanEndDate, setRingkasanEndDate] = useState<string>(format(new Date(), 'yyyy-MM-dd'));
     const [isExportingExcel, setIsExportingExcel] = useState(false);
@@ -4273,7 +4274,7 @@ const compressBlobToThumbnailBase64 = (blob: Blob, maxW = 160, maxH = 140, quali
             </div>
 
             {/* TAB SELECTOR */}
-            <div className="flex items-center gap-2 border-b border-gray-200 bg-white px-3 pt-2 rounded-t-xl shadow-sm">
+            <div className="flex flex-wrap items-center gap-2 border-b border-gray-200 bg-white px-3 pt-2 rounded-t-xl shadow-sm">
                 <button
                     onClick={() => setActiveTab('rekap')}
                     className={`flex items-center gap-2 py-3 px-5 font-bold text-sm border-b-2 transition-all ${
@@ -4295,6 +4296,17 @@ const compressBlobToThumbnailBase64 = (blob: Blob, maxW = 160, maxH = 140, quali
                 >
                     <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
                     Rekap Ringkasan Bulanan (Excel Format)
+                </button>
+                <button
+                    onClick={() => setActiveTab('kerajinan')}
+                    className={`flex items-center gap-2 py-3 px-5 font-bold text-sm border-b-2 transition-all cursor-pointer ${
+                        activeTab === 'kerajinan'
+                            ? 'border-indigo-600 text-indigo-700 bg-indigo-50/70 rounded-t-lg'
+                            : 'border-transparent text-gray-500 hover:text-gray-800 hover:bg-gray-50'
+                    }`}
+                >
+                    <Award className="h-4 w-4 text-indigo-600" />
+                    Analisa Kerajinan Absen (Rentang &amp; Keseluruhan)
                 </button>
             </div>
 
@@ -5666,6 +5678,19 @@ const compressBlobToThumbnailBase64 = (blob: Blob, maxW = 160, maxH = 140, quali
                         })()
                     )}
                 </div>
+            )}
+
+            {/* TAB 3: ANALISA KERAJINAN ABSEN PER KARYAWAN (RENTANG TERTENTU & KESELURUHAN HARI) */}
+            {activeTab === 'kerajinan' && (
+                <AttendanceDiligenceTab
+                    isActive={activeTab === 'kerajinan'}
+                    users={users}
+                    allResignations={allResignations}
+                    config={config}
+                    namaPt={namaPt}
+                    isAdminUser={isAdminUser}
+                    isResignedUser={isResignedUser}
+                />
             )}
         </div>
 
