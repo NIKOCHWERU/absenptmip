@@ -841,7 +841,7 @@ export default function AttendanceDiligenceTab({
                     "TELAT",
                     "ABSEN LENGKAP (IN & OUT)",
                     "LUPA PULANG",
-                    "HADIR WEEKEND",
+                    "LEMBUR (SAB/MIN)",
                     "SAKIT",
                     "IZIN",
                     "CUTI",
@@ -1905,7 +1905,7 @@ export default function AttendanceDiligenceTab({
                                                         </span>
                                                         {row.weekendPresentDays > 0 && (
                                                             <span className="font-bold text-orange-700 bg-orange-50 border border-orange-200 px-2 py-0.5 rounded-md">
-                                                                +{row.weekendPresentDays} Weekend
+                                                                +{row.weekendPresentDays} Lembur (Sab/Min)
                                                             </span>
                                                         )}
                                                         {row.sickDays + row.permissionDays + row.cutiDays > 0 && (
@@ -2104,7 +2104,7 @@ export default function AttendanceDiligenceTab({
                                                         </span>
                                                         {row.weekendPresentDays > 0 && (
                                                             <span className="text-[10px] font-bold text-orange-700 mt-0.5">
-                                                                +{row.weekendPresentDays} Weekend
+                                                                +{row.weekendPresentDays} Lembur (Sab/Min)
                                                             </span>
                                                         )}
                                                     </div>

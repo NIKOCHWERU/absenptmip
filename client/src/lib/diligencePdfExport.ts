@@ -696,7 +696,7 @@ const buildSummarySectionHtml = (
                     <td class="td-left" style="font-weight:700;color:#334155;">${escapeHtml(emp.dept)}</td>
                     <td class="td-center" style="font-weight:900;color:#0f172a;">
                         Hadir ${emp.weekdayPresentDays} / ${emp.totalWorkdaysRef} Hari
-                        ${emp.weekendPresentDays > 0 ? `<div style="font-size:8px;color:#c2410c;">+${emp.weekendPresentDays} Weekend</div>` : ""}
+                        ${emp.weekendPresentDays > 0 ? `<div style="font-size:8px;color:#c2410c;">+${emp.weekendPresentDays} Lembur (Sab/Min)</div>` : ""}
                     </td>
                     <td class="td-center">
                         <div style="font-weight:900;color:${catStyle.text};">${emp.attendanceRate}%</div>
