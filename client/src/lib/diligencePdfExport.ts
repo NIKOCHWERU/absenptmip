@@ -14,7 +14,8 @@ export interface DiligencePdfDayItem {
         | "permission"
         | "cuti"
         | "off"
-        | "absent";
+        | "absent"
+        | "not_joined";
     checkInStr: string;
     checkOutStr: string;
     checkInPhoto: string | null;
@@ -50,8 +51,10 @@ export interface DiligencePdfEmployee {
     missedWorkdays: number;
     totalWorkdaysRef: number;
     attendanceRate: number;
-    category: "sangat_rajin" | "rajin" | "cukup" | "jarang" | "tidak_pernah";
+    category: "sangat_rajin" | "rajin" | "cukup" | "jarang" | "tidak_pernah" | "belum_bergabung";
     categoryLabel: string;
+    isNotYetJoined?: boolean;
+    joinDateLabel?: string;
     lastAttendanceLabel: string;
     days: DiligencePdfDayItem[];
 }
@@ -203,6 +206,8 @@ const getCategoryColors = (
             return { bg: "#ffedd5", text: "#9a3412", border: "#fdba74", bar: "#ea580c" };
         case "tidak_pernah":
             return { bg: "#ffe4e6", text: "#9f1239", border: "#fda4af", bar: "#e11d48" };
+        case "belum_bergabung":
+            return { bg: "#f1f5f9", text: "#475569", border: "#cbd5e1", bar: "#94a3b8" };
     }
 };
 
@@ -213,7 +218,7 @@ const getStatusBadgeHtml = (statusType: DiligencePdfDayItem["statusType"]): stri
         case "late":
             return `<span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;">Telat</span>`;
         case "weekend_present":
-            return `<span class="badge" style="background:#ffedd5;color:#9a3412;border:1px solid #fed7aa;">Weekend / Lembur</span>`;
+            return `<span class="badge" style="background:#ffedd5;color:#9a3412;border:1px solid #fed7aa;">Lembur</span>`;
         case "sick":
             return `<span class="badge" style="background:#e0f2fe;color:#075985;border:1px solid #bae6fd;">Sakit</span>`;
         case "permission":
@@ -222,6 +227,8 @@ const getStatusBadgeHtml = (statusType: DiligencePdfDayItem["statusType"]): stri
             return `<span class="badge" style="background:#ccfbf1;color:#115e59;border:1px solid #99f6e4;">Cuti</span>`;
         case "off":
             return `<span class="badge" style="background:#f1f5f9;color:#475569;border:1px solid #e2e8f0;">Off / Libur</span>`;
+        case "not_joined":
+            return `<span class="badge" style="background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;">Belum Bergabung</span>`;
         case "absent":
             return `<span class="badge" style="background:#ffe4e6;color:#9f1239;border:1px solid #fecdd3;">Tidak Absen</span>`;
     }
@@ -577,6 +584,10 @@ const buildPrintStyles = (themeColor: string) => `
     table.pdf-table tbody tr.row-weekend {
         background: #fff7ed;
     }
+    table.pdf-table tbody tr.row-not-joined {
+        background: #f1f5f9;
+        color: #64748b;
+    }
     .td-center { text-align: center; }
     .td-left { text-align: left; }
     .mono { font-family: 'Consolas', 'Courier New', monospace; font-weight: 800; }
@@ -686,32 +697,36 @@ const buildSummarySectionHtml = (
     const rowsHtml = employees
         .map((emp) => {
             const catStyle = getCategoryColors(emp.category);
+            const kehadiranCellHtml = emp.isNotYetJoined
+                ? `<span class="badge" style="background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;">Belum Bergabung</span>${emp.joinDateLabel ? `<div style="font-size:8px;color:#64748b;margin-top:2px;">Tgl Join: ${escapeHtml(emp.joinDateLabel)}</div>` : ""}`
+                : `<span style="font-weight:900;color:#0f172a;">Hadir ${emp.weekdayPresentDays} / ${emp.totalWorkdaysRef} Hari</span>`;
+            const lemburCellHtml =
+                emp.weekendPresentDays > 0
+                    ? `<span class="badge" style="background:#ffedd5;color:#9a3412;border:1px solid #fed7aa;">${emp.weekendPresentDays} Kali Lembur</span>`
+                    : `<span style="color:#94a3b8;">-</span>`;
+            const pctCellHtml = emp.isNotYetJoined
+                ? `<span style="color:#94a3b8;font-weight:700;">-</span>`
+                : `<div style="font-weight:900;color:${catStyle.text};">${emp.attendanceRate}%</div><div class="bar-wrap"><div class="bar-fill" style="width:${Math.max(emp.totalPresentDays > 0 ? 5 : 0, emp.attendanceRate)}%;background:${catStyle.bar};"></div></div>`;
+
             return `
                 <tr>
-                    <td class="td-center" style="font-weight:900;">#${emp.rank}</td>
+                    <td class="td-center" style="font-weight:900;">${emp.isNotYetJoined ? "-" : `#${emp.rank}`}</td>
                     <td class="td-left" style="font-weight:800;color:#0f172a;">
                         ${escapeHtml(emp.nama)}
                         <div style="font-size:8.5px;font-weight:600;color:#64748b;">NIK: ${escapeHtml(emp.nik)}</div>
                     </td>
                     <td class="td-left" style="font-weight:700;color:#334155;">${escapeHtml(emp.dept)}</td>
-                    <td class="td-center" style="font-weight:900;color:#0f172a;">
-                        Hadir ${emp.weekdayPresentDays} / ${emp.totalWorkdaysRef} Hari
-                        ${emp.weekendPresentDays > 0 ? `<div style="font-size:8px;color:#c2410c;">+${emp.weekendPresentDays} Lembur (Sab/Min)</div>` : ""}
-                    </td>
-                    <td class="td-center">
-                        <div style="font-weight:900;color:${catStyle.text};">${emp.attendanceRate}%</div>
-                        <div class="bar-wrap"><div class="bar-fill" style="width:${Math.max(emp.totalPresentDays > 0 ? 5 : 0, emp.attendanceRate)}%;background:${catStyle.bar};"></div></div>
-                    </td>
+                    <td class="td-center">${kehadiranCellHtml}</td>
+                    <td class="td-center">${lemburCellHtml}</td>
+                    <td class="td-center">${pctCellHtml}</td>
                     <td class="td-center">
                         <span class="badge" style="background:${catStyle.bg};color:${catStyle.text};border:1px solid ${catStyle.border};">${escapeHtml(emp.categoryLabel)}</span>
                     </td>
-                    <td class="td-center" style="font-weight:800;color:#3730a3;">${emp.photoProofDays} Hari</td>
+                    <td class="td-center" style="font-weight:800;color:#3730a3;">${emp.photoProofDays > 0 ? `${emp.photoProofDays} Hari` : "-"}</td>
                     <td class="td-center">
-                        <span style="color:#166534;font-weight:800;">${emp.onTimeDays}</span> /
-                        <span style="color:#b45309;font-weight:800;">${emp.lateDays}</span>
+                        ${emp.isNotYetJoined ? `<span style="color:#94a3b8;">-</span>` : `<span style="color:#166534;font-weight:800;">${emp.onTimeDays}</span> / <span style="color:#b45309;font-weight:800;">${emp.lateDays}</span>`}
                     </td>
-                    <td class="td-center" style="font-weight:800;color:#0f172a;">${emp.completeTapDays} Hari</td>
-                    <td class="td-center" style="font-weight:900;color:${emp.missedWorkdays === 0 ? "#166534" : "#be123c"};">${emp.missedWorkdays} Hari</td>
+                    <td class="td-center" style="font-weight:900;color:${emp.isNotYetJoined ? "#94a3b8" : emp.missedWorkdays === 0 ? "#166534" : "#be123c"};">${emp.isNotYetJoined ? "-" : `${emp.missedWorkdays} Hari`}</td>
                     <td class="td-center" style="font-weight:700;color:#334155;">${escapeHtml(emp.lastAttendanceLabel)}</td>
                 </tr>
             `;
@@ -771,11 +786,11 @@ const buildSummarySectionHtml = (
                         <th class="left">NAMA KARYAWAN</th>
                         <th class="left">JABATAN / DEPT</th>
                         <th style="width:120px;">KEHADIRAN</th>
-                        <th style="width:85px;">%</th>
-                        <th style="width:88px;">KATEGORI</th>
+                        <th style="width:92px;">LEMBUR</th>
+                        <th style="width:82px;">%</th>
+                        <th style="width:94px;">KATEGORI</th>
                         <th style="width:72px;">BUKTI FOTO</th>
                         <th style="width:76px;">TEPAT / TELAT</th>
-                        <th style="width:72px;">LENGKAP</th>
                         <th style="width:72px;">TDK ABSEN</th>
                         <th style="width:84px;">TERAKHIR</th>
                     </tr>
@@ -858,7 +873,9 @@ const buildEmployeeSectionHtml = (
                       }
 
                       const rowClass =
-                          d.statusType === "absent"
+                          d.statusType === "not_joined"
+                              ? "row-not-joined"
+                              : d.statusType === "absent"
                               ? "row-absent"
                               : d.statusType === "weekend_present"
                               ? "row-weekend"
@@ -910,42 +927,49 @@ const buildEmployeeSectionHtml = (
             <div class="emp-banner">
                 <div>
                     <div class="emp-title-line">
-                        #${emp.rank} &nbsp;${escapeHtml(emp.nama)}
+                        ${emp.isNotYetJoined ? "" : `#${emp.rank} &nbsp;`}${escapeHtml(emp.nama)}
                         <span class="emp-dept-pill">${escapeHtml(emp.dept)}</span>
                     </div>
                     <div class="emp-meta">
-                        NIK: <strong>${escapeHtml(emp.nik)}</strong> • Periode: <strong>${escapeHtml(periodTitle)}</strong> • Absen Terakhir: <strong>${escapeHtml(emp.lastAttendanceLabel)}</strong>
+                        NIK: <strong>${escapeHtml(emp.nik)}</strong>${emp.joinDateLabel ? ` • Bergabung: <strong>${escapeHtml(emp.joinDateLabel)}</strong>` : ""} • Periode: <strong>${escapeHtml(periodTitle)}</strong> • Absen Terakhir: <strong>${escapeHtml(emp.lastAttendanceLabel)}</strong>
                     </div>
                 </div>
                 <div class="emp-ratio-box">
-                    <div>
-                        <div class="emp-ratio-label">Kehadiran</div>
-                        <div class="emp-ratio-main">${emp.weekdayPresentDays} / ${emp.totalWorkdaysRef} Hari</div>
-                    </div>
-                    <div class="emp-ratio-divider"></div>
-                    <div>
-                        <div class="emp-ratio-pct">${emp.attendanceRate}%</div>
-                        <div class="emp-ratio-cat" style="color:${catStyle.border};">${escapeHtml(emp.categoryLabel)}</div>
-                    </div>
+                    ${emp.isNotYetJoined ? `
+                        <div>
+                            <div class="emp-ratio-label">Status Periode Ini</div>
+                            <div class="emp-ratio-main" style="color:#cbd5e1;">Belum Bergabung</div>
+                        </div>
+                    ` : `
+                        <div>
+                            <div class="emp-ratio-label">Kehadiran</div>
+                            <div class="emp-ratio-main">${emp.weekdayPresentDays} / ${emp.totalWorkdaysRef} Hari</div>
+                        </div>
+                        <div class="emp-ratio-divider"></div>
+                        <div>
+                            <div class="emp-ratio-pct">${emp.attendanceRate}%</div>
+                            <div class="emp-ratio-cat" style="color:${catStyle.border};">${escapeHtml(emp.categoryLabel)}</div>
+                        </div>
+                    `}
                 </div>
             </div>
 
             <div class="stat-grid">
                 <div class="stat-box" style="background:#f0fdf4;border-color:#bbf7d0;">
                     <div class="stat-box-label" style="color:#166534;">Hadir Kerja</div>
-                    <div class="stat-box-val" style="color:#14532d;">${emp.weekdayPresentDays} / ${emp.totalWorkdaysRef}</div>
+                    <div class="stat-box-val" style="color:#14532d;">${emp.isNotYetJoined ? "Belum Bergabung" : `${emp.weekdayPresentDays} / ${emp.totalWorkdaysRef}`}</div>
+                </div>
+                <div class="stat-box" style="background:#fff7ed;border-color:#fed7aa;">
+                    <div class="stat-box-label" style="color:#9a3412;">Lembur</div>
+                    <div class="stat-box-val" style="color:#9a3412;">${emp.weekendPresentDays > 0 ? `${emp.weekendPresentDays} Kali Lembur` : "-"}</div>
                 </div>
                 <div class="stat-box" style="background:#eef2ff;border-color:#c7d2fe;">
                     <div class="stat-box-label" style="color:#3730a3;">Bukti Foto</div>
                     <div class="stat-box-val" style="color:#312e81;">${emp.photoProofDays} Hari</div>
                 </div>
                 <div class="stat-box" style="background:#eff6ff;border-color:#bfdbfe;">
-                    <div class="stat-box-label" style="color:#1e40af;">Tepat Waktu</div>
-                    <div class="stat-box-val" style="color:#1e3a8a;">${emp.onTimeDays} Hari</div>
-                </div>
-                <div class="stat-box" style="background:#fffbeb;border-color:#fde68a;">
-                    <div class="stat-box-label" style="color:#92400e;">Telat</div>
-                    <div class="stat-box-val" style="color:#78350f;">${emp.lateDays} Hari</div>
+                    <div class="stat-box-label" style="color:#1e40af;">Tepat / Telat</div>
+                    <div class="stat-box-val" style="color:#1e3a8a;">${emp.onTimeDays} / ${emp.lateDays}</div>
                 </div>
                 <div class="stat-box" style="background:#f8fafc;border-color:#cbd5e1;">
                     <div class="stat-box-label">Lengkap In/Out</div>
@@ -953,7 +977,7 @@ const buildEmployeeSectionHtml = (
                 </div>
                 <div class="stat-box" style="background:#fff1f2;border-color:#fecdd3;">
                     <div class="stat-box-label" style="color:#9f1239;">Tidak Absen</div>
-                    <div class="stat-box-val" style="color:#881337;">${emp.missedWorkdays} Hari</div>
+                    <div class="stat-box-val" style="color:#881337;">${emp.isNotYetJoined ? "-" : `${emp.missedWorkdays} Hari`}</div>
                 </div>
             </div>
 

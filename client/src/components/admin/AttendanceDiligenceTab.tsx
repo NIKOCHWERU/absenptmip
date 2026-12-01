@@ -80,7 +80,8 @@ type CategoryFilter =
     | "rajin"
     | "cukup"
     | "jarang"
-    | "tidak_pernah";
+    | "tidak_pernah"
+    | "belum_bergabung";
 
 interface DayDetailItem {
     dateKey: string;
@@ -95,7 +96,8 @@ interface DayDetailItem {
         | "permission"
         | "cuti"
         | "off"
-        | "absent";
+        | "absent"
+        | "not_joined";
     checkInStr: string;
     checkOutStr: string;
     checkInPhoto: string | null;
@@ -116,6 +118,8 @@ interface EmployeeDiligenceRow {
     nik: string;
     dept: string;
     isResigned: boolean;
+    joinDateKey: string | null;
+    isNotYetJoined: boolean;
     weekdayPresentDays: number;
     weekendPresentDays: number;
     totalPresentDays: number;
@@ -166,8 +170,16 @@ const loadXlsxLib = () => {
 
 const toDateKey = (dateVal: any): string => {
     if (!dateVal) return "";
-    if (typeof dateVal === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateVal)) {
-        return dateVal;
+    if (typeof dateVal === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateVal.trim())) {
+        return dateVal.trim();
+    }
+    if (typeof dateVal === "string") {
+        const trimmed = dateVal.trim();
+        // Support DD/MM/YYYY or DD-MM-YYYY
+        const dmy = trimmed.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+        if (dmy) {
+            return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+        }
     }
     const d = new Date(dateVal);
     if (isNaN(d.getTime())) return "";
@@ -258,7 +270,6 @@ export default function AttendanceDiligenceTab({
     const [searchQuery, setSearchQuery] = useState("");
     const [sortBy, setSortBy] = useState<SortOption>("diligence_desc");
     const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
-    const [includeResigned, setIncludeResigned] = useState(false);
 
     // Inline expanded cards state (per employee)
     const [expandedUserIds, setExpandedUserIds] = useState<Record<number, boolean>>({});
@@ -342,10 +353,10 @@ export default function AttendanceDiligenceTab({
         cappedToToday,
     } = useMemo(() => {
         const records = attendanceList || [];
-        const allUsers = (users || []).filter((u) => !isAdminUser(u));
-        const targetUsers = includeResigned
-            ? allUsers
-            : allUsers.filter((u) => !isResignedUser(u));
+        // Selalu kecualikan admin & karyawan resign
+        const targetUsers = (users || []).filter(
+            (u) => !isAdminUser(u) && !isResignedUser(u)
+        );
 
         let effStart = normalizedStart;
         let effEnd = normalizedEnd;
@@ -554,14 +565,38 @@ export default function AttendanceDiligenceTab({
             }
 
             const totalPresentDays = weekdayPresentDays + weekendPresentDays;
-            const missedWorkdays = Math.max(
-                0,
-                workdaysCount - weekdayPresentDays - sickDays - permissionDays - cutiDays
-            );
+
+            const rawJoinDate = (user as any).joinDate;
+            const parsedJoinKey = rawJoinDate ? toDateKey(rawJoinDate) : "";
+            const joinDateKey = parsedJoinKey || null;
+            const isUnregisteredOnly =
+                (user as any).registrationStatus &&
+                (user as any).registrationStatus !== "approved" &&
+                totalPresentDays === 0;
+            const isNotYetJoined =
+                isUnregisteredOnly ||
+                Boolean(joinDateKey && effEnd && joinDateKey > effEnd && totalPresentDays === 0);
+
+            // Hitung hari kerja khusus karyawan ini (mulai sejak tanggal bergabung jika bergabung di tengah rentang)
+            let empWorkdaysCount = workdaysCount;
+            if (isNotYetJoined) {
+                empWorkdaysCount = 0;
+            } else if (joinDateKey && joinDateKey > effStart) {
+                empWorkdaysCount = weekdaysList.filter(
+                    (wk) => wk >= joinDateKey || userDateMap.has(wk)
+                ).length;
+            }
+
+            const missedWorkdays = isNotYetJoined
+                ? 0
+                : Math.max(
+                      0,
+                      empWorkdaysCount - weekdayPresentDays - sickDays - permissionDays - cutiDays
+                  );
 
             const attendanceRate =
-                workdaysCount > 0
-                    ? Math.min(100, Math.round((weekdayPresentDays / workdaysCount) * 100))
+                !isNotYetJoined && empWorkdaysCount > 0
+                    ? Math.min(100, Math.round((weekdayPresentDays / empWorkdaysCount) * 100))
                     : 0;
 
             const onTimeRate =
@@ -576,7 +611,10 @@ export default function AttendanceDiligenceTab({
 
             let category: EmployeeDiligenceRow["category"] = "tidak_pernah";
             let categoryLabel = "Belum Absen";
-            if (totalPresentDays === 0) {
+            if (isNotYetJoined) {
+                category = "belum_bergabung";
+                categoryLabel = "Belum Bergabung";
+            } else if (totalPresentDays === 0) {
                 category = "tidak_pernah";
                 categoryLabel = "Belum Absen";
             } else if (attendanceRate >= 90) {
@@ -605,7 +643,9 @@ export default function AttendanceDiligenceTab({
                 nama: (user.fullName || user.username || "-").toUpperCase(),
                 nik: user.nik || user.username || "-",
                 dept,
-                isResigned: isResignedUser(user),
+                isResigned: false,
+                joinDateKey,
+                isNotYetJoined,
                 weekdayPresentDays,
                 weekendPresentDays,
                 totalPresentDays,
@@ -618,7 +658,7 @@ export default function AttendanceDiligenceTab({
                 permissionDays,
                 cutiDays,
                 missedWorkdays,
-                totalWorkdaysRef: workdaysCount,
+                totalWorkdaysRef: empWorkdaysCount,
                 attendanceRate,
                 onTimeRate,
                 completeTapRate,
@@ -646,7 +686,6 @@ export default function AttendanceDiligenceTab({
         periodMode,
         normalizedStart,
         normalizedEnd,
-        includeResigned,
         todayKey,
     ]);
 
@@ -673,6 +712,10 @@ export default function AttendanceDiligenceTab({
         });
 
         return [...filtered].sort((a, b) => {
+            // Selalu taruh karyawan yang belum bergabung di paling bawah agar tidak mengganggu ranking
+            if (a.isNotYetJoined !== b.isNotYetJoined) {
+                return a.isNotYetJoined ? 1 : -1;
+            }
             if (sortBy === "diligence_desc") {
                 if (b.attendanceRate !== a.attendanceRate)
                     return b.attendanceRate - a.attendanceRate;
@@ -713,8 +756,9 @@ export default function AttendanceDiligenceTab({
     }, [computedRows, searchQuery, categoryFilter, sortBy]);
 
     const kpiStats = useMemo(() => {
-        const total = computedRows.length;
-        const ranked = [...computedRows].sort((a, b) => {
+        const joinedRows = computedRows.filter((r) => !r.isNotYetJoined);
+        const total = joinedRows.length;
+        const ranked = [...joinedRows].sort((a, b) => {
             if (b.attendanceRate !== a.attendanceRate)
                 return b.attendanceRate - a.attendanceRate;
             if (b.weekdayPresentDays !== a.weekdayPresentDays)
@@ -724,16 +768,16 @@ export default function AttendanceDiligenceTab({
             return b.onTimeDays - a.onTimeDays;
         });
         const topEmployee = ranked.length > 0 && ranked[0].totalPresentDays > 0 ? ranked[0] : null;
-        const diligentCount = computedRows.filter(
+        const diligentCount = joinedRows.filter(
             (r) => r.category === "sangat_rajin" || r.category === "rajin"
         ).length;
-        const lowCount = computedRows.filter(
+        const lowCount = joinedRows.filter(
             (r) => r.category === "jarang" || r.category === "tidak_pernah"
         ).length;
         const avgRate =
             total > 0
                 ? Math.round(
-                      computedRows.reduce((acc, r) => acc + r.attendanceRate, 0) / total
+                      joinedRows.reduce((acc, r) => acc + r.attendanceRate, 0) / total
                   )
                 : 0;
         return { total, topEmployee, diligentCount, lowCount, avgRate };
@@ -759,12 +803,14 @@ export default function AttendanceDiligenceTab({
                 if (existing) return existing;
                 const dObj = parseDateKeyNoon(k);
                 const dow = dObj.getDay();
+                const isBeforeJoin =
+                    emp.isNotYetJoined || Boolean(emp.joinDateKey && k < emp.joinDateKey);
                 return {
                     dateKey: k,
                     dayLabel: format(dObj, "EEEE, d MMM yyyy", { locale: id }),
                     shortDateLabel: format(dObj, "d MMM", { locale: id }),
                     isWeekend: dow === 0 || dow === 6,
-                    statusType: "absent",
+                    statusType: isBeforeJoin ? "not_joined" : "absent",
                     checkInStr: "-",
                     checkOutStr: "-",
                     checkInPhoto: null,
@@ -776,7 +822,9 @@ export default function AttendanceDiligenceTab({
                     isCompleteTap: false,
                     isForgotCheckOut: false,
                     isOngoingToday: false,
-                    notes: "",
+                    notes: isBeforeJoin && emp.joinDateKey
+                        ? `Bergabung ${formatDateKey(emp.joinDateKey)}`
+                        : "",
                 };
             });
     };
@@ -834,6 +882,7 @@ export default function AttendanceDiligenceTab({
                     "JABATAN / DEPT",
                     "NIK",
                     "KEHADIRAN",
+                    "LEMBUR",
                     "PERSENTASE",
                     "STATUS KERAJINAN",
                     "BUKTI FOTO (HARI)",
@@ -841,7 +890,6 @@ export default function AttendanceDiligenceTab({
                     "TELAT",
                     "ABSEN LENGKAP (IN & OUT)",
                     "LUPA PULANG",
-                    "LEMBUR (SAB/MIN)",
                     "SAKIT",
                     "IZIN",
                     "CUTI",
@@ -849,23 +897,27 @@ export default function AttendanceDiligenceTab({
                     "ABSEN TERAKHIR",
                 ],
                 ...filteredAndSortedRows.map((row, idx) => [
-                    idx + 1,
+                    row.isNotYetJoined ? "-" : idx + 1,
                     row.nama,
                     row.dept,
                     row.nik,
-                    `${row.weekdayPresentDays} / ${row.totalWorkdaysRef} Hari`,
-                    `${row.attendanceRate}%`,
+                    row.isNotYetJoined
+                        ? "Belum Bergabung"
+                        : `${row.weekdayPresentDays} / ${row.totalWorkdaysRef} Hari`,
+                    row.weekendPresentDays > 0
+                        ? `${row.weekendPresentDays} Kali Lembur`
+                        : "-",
+                    row.isNotYetJoined ? "-" : `${row.attendanceRate}%`,
                     row.categoryLabel,
-                    `${row.photoProofDays} Hari`,
-                    row.onTimeDays,
-                    row.lateDays,
-                    row.completeTapDays,
-                    row.forgotCheckOutDays,
-                    row.weekendPresentDays,
-                    row.sickDays,
-                    row.permissionDays,
-                    row.cutiDays,
-                    row.missedWorkdays,
+                    row.photoProofDays > 0 ? `${row.photoProofDays} Hari` : "-",
+                    row.isNotYetJoined ? "-" : row.onTimeDays,
+                    row.isNotYetJoined ? "-" : row.lateDays,
+                    row.isNotYetJoined ? "-" : row.completeTapDays,
+                    row.isNotYetJoined ? "-" : row.forgotCheckOutDays,
+                    row.isNotYetJoined ? "-" : row.sickDays,
+                    row.isNotYetJoined ? "-" : row.permissionDays,
+                    row.isNotYetJoined ? "-" : row.cutiDays,
+                    row.isNotYetJoined ? "-" : row.missedWorkdays,
                     formatDateKey(row.lastAttendanceDate, "dd/MM/yyyy"),
                 ]),
             ];
@@ -971,6 +1023,8 @@ export default function AttendanceDiligenceTab({
                 attendanceRate: row.attendanceRate,
                 category: row.category,
                 categoryLabel: row.categoryLabel,
+                isNotYetJoined: row.isNotYetJoined,
+                joinDateLabel: row.joinDateKey ? formatDateKey(row.joinDateKey) : undefined,
                 lastAttendanceLabel: formatDateKey(row.lastAttendanceDate),
                 days: buildDaysListForEmployee(row, effectiveDayMode),
             }));
@@ -1057,6 +1111,8 @@ export default function AttendanceDiligenceTab({
                 return "bg-orange-100 text-orange-800 border-orange-200";
             case "tidak_pernah":
                 return "bg-rose-100 text-rose-800 border-rose-200";
+            case "belum_bergabung":
+                return "bg-slate-100 text-slate-600 border-slate-200";
         }
     };
 
@@ -1072,6 +1128,8 @@ export default function AttendanceDiligenceTab({
                 return "bg-orange-500";
             case "tidak_pernah":
                 return "bg-rose-500";
+            case "belum_bergabung":
+                return "bg-slate-300";
         }
     };
 
@@ -1105,7 +1163,9 @@ export default function AttendanceDiligenceTab({
                             <tr
                                 key={d.dateKey}
                                 className={
-                                    d.statusType === "absent"
+                                    d.statusType === "not_joined"
+                                        ? "bg-slate-100/70 text-slate-500"
+                                        : d.statusType === "absent"
                                         ? "bg-rose-50/35"
                                         : d.statusType === "weekend_present"
                                         ? "bg-orange-50/35"
@@ -1130,7 +1190,7 @@ export default function AttendanceDiligenceTab({
                                     )}
                                     {d.statusType === "weekend_present" && (
                                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 text-orange-800">
-                                            Weekend / Lembur
+                                            Lembur
                                         </span>
                                     )}
                                     {d.statusType === "sick" && (
@@ -1151,6 +1211,11 @@ export default function AttendanceDiligenceTab({
                                     {d.statusType === "off" && (
                                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-gray-100 text-gray-600">
                                             Off / Libur
+                                        </span>
+                                    )}
+                                    {d.statusType === "not_joined" && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700">
+                                            Belum Bergabung
                                         </span>
                                     )}
                                     {d.statusType === "absent" && (
@@ -1666,6 +1731,7 @@ export default function AttendanceDiligenceTab({
                                 <SelectItem value="cukup">Cukup (50%–74%)</SelectItem>
                                 <SelectItem value="jarang">Jarang / Belum Absen (&lt;50%)</SelectItem>
                                 <SelectItem value="tidak_pernah">Belum Pernah Absen (0%)</SelectItem>
+                                <SelectItem value="belum_bergabung">Belum Bergabung</SelectItem>
                             </SelectContent>
                         </Select>
 
@@ -1710,16 +1776,6 @@ export default function AttendanceDiligenceTab({
                                 )}
                             </Button>
                         )}
-
-                        <label className="inline-flex items-center gap-2 text-xs font-semibold text-gray-600 cursor-pointer select-none">
-                            <input
-                                type="checkbox"
-                                checked={includeResigned}
-                                onChange={(e) => setIncludeResigned(e.target.checked)}
-                                className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4"
-                            />
-                            Sertakan Resign
-                        </label>
                     </div>
                 </div>
 
@@ -1741,15 +1797,17 @@ export default function AttendanceDiligenceTab({
                                     sortBy === "diligence_desc" &&
                                     categoryFilter === "all" &&
                                     !searchQuery.trim() &&
+                                    !row.isNotYetJoined &&
                                     row.totalPresentDays > 0;
-                                const rankBadge =
-                                    showMedal && idx === 0
-                                        ? "🥇"
-                                        : showMedal && idx === 1
-                                        ? "🥈"
-                                        : showMedal && idx === 2
-                                        ? "🥉"
-                                        : `#${idx + 1}`;
+                                const rankBadge = row.isNotYetJoined
+                                    ? "-"
+                                    : showMedal && idx === 0
+                                    ? "🥇"
+                                    : showMedal && idx === 1
+                                    ? "🥈"
+                                    : showMedal && idx === 2
+                                    ? "🥉"
+                                    : `#${idx + 1}`;
 
                                 const recordedPhotos = Array.from(row.dayMap.values())
                                     .filter((d) => d.checkInPhoto || d.checkOutPhoto)
@@ -1791,6 +1849,12 @@ export default function AttendanceDiligenceTab({
                                                         </div>
                                                         <div className="text-[11px] text-gray-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                                             <span>NIK: <strong className="text-gray-700">{row.nik}</strong></span>
+                                                            {row.joinDateKey && (
+                                                                <>
+                                                                    <span>•</span>
+                                                                    <span>Bergabung: <strong className="text-gray-700">{formatDateKey(row.joinDateKey)}</strong></span>
+                                                                </>
+                                                            )}
                                                             <span>•</span>
                                                             <span>Absen terakhir: <strong className="text-gray-700">{formatDateKey(row.lastAttendanceDate)}</strong></span>
                                                             {periodMode === "all" && row.firstAttendanceDate && (
@@ -1803,30 +1867,54 @@ export default function AttendanceDiligenceTab({
                                                     </div>
                                                 </div>
 
-                                                {/* Right: Kehadiran 15 / 20 Hari + Category Badge */}
+                                                {/* Right: Kehadiran + Lembur (Terpisah) + Aksi */}
                                                 <div className="flex flex-wrap items-center gap-2.5 sm:justify-end">
-                                                    <div className="bg-slate-900 text-white rounded-xl px-4 py-2 flex items-center gap-3 shadow-xs">
-                                                        <div>
-                                                            <div className="text-[9px] font-bold uppercase tracking-wider text-slate-300">
-                                                                Kehadiran
-                                                            </div>
-                                                            <div className="text-base sm:text-lg font-black leading-tight">
-                                                                {row.weekdayPresentDays} / {row.totalWorkdaysRef}{" "}
-                                                                <span className="text-xs font-bold text-slate-300">
-                                                                    Hari
-                                                                </span>
-                                                            </div>
-                                                        </div>
-                                                        <div className="h-8 w-px bg-slate-700" />
-                                                        <div className="text-right">
-                                                            <div className="text-base font-black text-emerald-400 leading-tight">
-                                                                {row.attendanceRate}%
-                                                            </div>
-                                                            <div className="text-[10px] font-bold text-slate-300">
-                                                                {row.categoryLabel}
+                                                    {row.isNotYetJoined ? (
+                                                        <div className="bg-slate-100 text-slate-700 border border-slate-300 rounded-xl px-4 py-2 flex items-center gap-2.5">
+                                                            <div>
+                                                                <div className="text-[9px] font-bold uppercase tracking-wider text-slate-500">
+                                                                    Status Periode Ini
+                                                                </div>
+                                                                <div className="text-sm sm:text-base font-black text-slate-700 leading-tight">
+                                                                    Belum Bergabung
+                                                                </div>
                                                             </div>
                                                         </div>
-                                                    </div>
+                                                    ) : (
+                                                        <div className="bg-slate-900 text-white rounded-xl px-4 py-2 flex items-center gap-3 shadow-xs">
+                                                            <div>
+                                                                <div className="text-[9px] font-bold uppercase tracking-wider text-slate-300">
+                                                                    Kehadiran
+                                                                </div>
+                                                                <div className="text-base sm:text-lg font-black leading-tight">
+                                                                    {row.weekdayPresentDays} / {row.totalWorkdaysRef}{" "}
+                                                                    <span className="text-xs font-bold text-slate-300">
+                                                                        Hari
+                                                                    </span>
+                                                                </div>
+                                                            </div>
+                                                            <div className="h-8 w-px bg-slate-700" />
+                                                            <div className="text-right">
+                                                                <div className="text-base font-black text-emerald-400 leading-tight">
+                                                                    {row.attendanceRate}%
+                                                                </div>
+                                                                <div className="text-[10px] font-bold text-slate-300">
+                                                                    {row.categoryLabel}
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    )}
+
+                                                    {row.weekendPresentDays > 0 && (
+                                                        <div className="bg-orange-50 text-orange-900 border border-orange-200 rounded-xl px-3.5 py-2 shadow-2xs">
+                                                            <div className="text-[9px] font-bold uppercase tracking-wider text-orange-600">
+                                                                Lembur
+                                                            </div>
+                                                            <div className="text-sm sm:text-base font-black leading-tight">
+                                                                {row.weekendPresentDays} Kali Lembur
+                                                            </div>
+                                                        </div>
+                                                    )}
 
                                                     <Button
                                                         type="button"
@@ -1905,7 +1993,7 @@ export default function AttendanceDiligenceTab({
                                                         </span>
                                                         {row.weekendPresentDays > 0 && (
                                                             <span className="font-bold text-orange-700 bg-orange-50 border border-orange-200 px-2 py-0.5 rounded-md">
-                                                                +{row.weekendPresentDays} Lembur (Sab/Min)
+                                                                Lembur: {row.weekendPresentDays} Kali Lembur
                                                             </span>
                                                         )}
                                                         {row.sickDays + row.permissionDays + row.cutiDays > 0 && (
@@ -1915,12 +2003,16 @@ export default function AttendanceDiligenceTab({
                                                         )}
                                                         <span
                                                             className={`font-bold px-2 py-0.5 rounded-md border ${
-                                                                row.missedWorkdays === 0
+                                                                row.isNotYetJoined
+                                                                    ? "text-slate-600 bg-slate-100 border-slate-200"
+                                                                    : row.missedWorkdays === 0
                                                                     ? "text-emerald-700 bg-emerald-50 border-emerald-200"
                                                                     : "text-rose-700 bg-rose-50 border-rose-200"
                                                             }`}
                                                         >
-                                                            Tidak Absen: {row.missedWorkdays} Hari
+                                                            {row.isNotYetJoined
+                                                                ? "Belum Bergabung di Periode Ini"
+                                                                : `Tidak Absen: ${row.missedWorkdays} Hari`}
                                                         </span>
                                                     </div>
 
@@ -2028,6 +2120,7 @@ export default function AttendanceDiligenceTab({
                                     <th className="px-4 py-3.5 text-center w-14">RANK</th>
                                     <th className="px-4 py-3.5">KARYAWAN | JABATAN</th>
                                     <th className="px-4 py-3.5 text-center">KEHADIRAN</th>
+                                    <th className="px-4 py-3.5 text-center">LEMBUR</th>
                                     <th className="px-4 py-3.5 min-w-[180px]">TINGKAT KERAJINAN</th>
                                     <th className="px-4 py-3.5 text-center">BUKTI FOTO</th>
                                     <th className="px-4 py-3.5 text-center">TEPAT / TELAT</th>
@@ -2040,13 +2133,13 @@ export default function AttendanceDiligenceTab({
                             <tbody className="divide-y divide-gray-100">
                                 {isLoadingAttendance ? (
                                     <tr>
-                                        <td colSpan={10} className="px-6 py-12 text-center text-gray-400">
+                                        <td colSpan={11} className="px-6 py-12 text-center text-gray-400">
                                             Memuat data absensi karyawan...
                                         </td>
                                     </tr>
                                 ) : filteredAndSortedRows.length === 0 ? (
                                     <tr>
-                                        <td colSpan={10} className="px-6 py-12 text-center text-gray-400 italic">
+                                        <td colSpan={11} className="px-6 py-12 text-center text-gray-400 italic">
                                             Tidak ada karyawan yang sesuai dengan filter saat ini.
                                         </td>
                                     </tr>
@@ -2056,15 +2149,17 @@ export default function AttendanceDiligenceTab({
                                             sortBy === "diligence_desc" &&
                                             categoryFilter === "all" &&
                                             !searchQuery.trim() &&
+                                            !row.isNotYetJoined &&
                                             row.totalPresentDays > 0;
-                                        const rankBadge =
-                                            showMedal && idx === 0
-                                                ? "🥇"
-                                                : showMedal && idx === 1
-                                                ? "🥈"
-                                                : showMedal && idx === 2
-                                                ? "🥉"
-                                                : `#${idx + 1}`;
+                                        const rankBadge = row.isNotYetJoined
+                                            ? "-"
+                                            : showMedal && idx === 0
+                                            ? "🥇"
+                                            : showMedal && idx === 1
+                                            ? "🥈"
+                                            : showMedal && idx === 2
+                                            ? "🥉"
+                                            : `#${idx + 1}`;
 
                                         return (
                                             <tr
@@ -2086,57 +2181,71 @@ export default function AttendanceDiligenceTab({
                                                             <span className="text-[11px] font-bold text-indigo-700">
                                                                 {row.dept}
                                                             </span>
-                                                            {row.isResigned && (
-                                                                <span className="text-[9px] font-bold bg-gray-100 text-gray-500 border border-gray-200 px-1.5 py-0.5 rounded">
-                                                                    RESIGN
-                                                                </span>
-                                                            )}
                                                         </div>
                                                         <span className="text-[10px] text-gray-400 font-medium">
                                                             NIK: {row.nik}
+                                                            {row.joinDateKey ? ` • Join: ${formatDateKey(row.joinDateKey)}` : ""}
                                                         </span>
                                                     </div>
                                                 </td>
                                                 <td className="px-4 py-3 text-center">
-                                                    <div className="flex flex-col items-center">
-                                                        <span className="font-black text-xs text-slate-900 bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-md">
+                                                    {row.isNotYetJoined ? (
+                                                        <span className="font-bold text-xs text-slate-600 bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-md inline-block">
+                                                            Belum Bergabung
+                                                        </span>
+                                                    ) : (
+                                                        <span className="font-black text-xs text-slate-900 bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-md inline-block">
                                                             Hadir {row.weekdayPresentDays} / {row.totalWorkdaysRef} Hari
                                                         </span>
-                                                        {row.weekendPresentDays > 0 && (
-                                                            <span className="text-[10px] font-bold text-orange-700 mt-0.5">
-                                                                +{row.weekendPresentDays} Lembur (Sab/Min)
-                                                            </span>
-                                                        )}
-                                                    </div>
+                                                    )}
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    {row.weekendPresentDays > 0 ? (
+                                                        <span className="text-xs font-extrabold text-orange-800 bg-orange-50 border border-orange-200 px-2.5 py-1 rounded-md inline-block">
+                                                            {row.weekendPresentDays} Kali Lembur
+                                                        </span>
+                                                    ) : (
+                                                        <span className="text-gray-300">-</span>
+                                                    )}
                                                 </td>
                                                 <td className="px-4 py-3">
-                                                    <div className="space-y-1.5">
-                                                        <div className="flex items-center justify-between gap-2">
-                                                            <span
-                                                                className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${getCategoryBadgeClass(
-                                                                    row.category
-                                                                )}`}
-                                                            >
-                                                                {row.categoryLabel}
-                                                            </span>
-                                                            <span className="text-xs font-black text-gray-800">
-                                                                {row.attendanceRate}%
-                                                            </span>
+                                                    {row.isNotYetJoined ? (
+                                                        <span
+                                                            className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${getCategoryBadgeClass(
+                                                                row.category
+                                                            )}`}
+                                                        >
+                                                            Belum Bergabung
+                                                        </span>
+                                                    ) : (
+                                                        <div className="space-y-1.5">
+                                                            <div className="flex items-center justify-between gap-2">
+                                                                <span
+                                                                    className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${getCategoryBadgeClass(
+                                                                        row.category
+                                                                    )}`}
+                                                                >
+                                                                    {row.categoryLabel}
+                                                                </span>
+                                                                <span className="text-xs font-black text-gray-800">
+                                                                    {row.attendanceRate}%
+                                                                </span>
+                                                            </div>
+                                                            <div className="w-full h-2 bg-gray-100 rounded-full overflow-hidden">
+                                                                <div
+                                                                    className={`h-full rounded-full transition-all ${getProgressBarClass(
+                                                                        row.category
+                                                                    )}`}
+                                                                    style={{
+                                                                        width: `${Math.max(
+                                                                            row.totalPresentDays > 0 ? 4 : 0,
+                                                                            row.attendanceRate
+                                                                        )}%`,
+                                                                    }}
+                                                                />
+                                                            </div>
                                                         </div>
-                                                        <div className="w-full h-2 bg-gray-100 rounded-full overflow-hidden">
-                                                            <div
-                                                                className={`h-full rounded-full transition-all ${getProgressBarClass(
-                                                                    row.category
-                                                                )}`}
-                                                                style={{
-                                                                    width: `${Math.max(
-                                                                        row.totalPresentDays > 0 ? 4 : 0,
-                                                                        row.attendanceRate
-                                                                    )}%`,
-                                                                }}
-                                                            />
-                                                        </div>
-                                                    </div>
+                                                    )}
                                                 </td>
                                                 <td className="px-4 py-3 text-center">
                                                     <span className="inline-flex items-center gap-1 text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
@@ -2181,17 +2290,21 @@ export default function AttendanceDiligenceTab({
                                                     </div>
                                                 </td>
                                                 <td className="px-4 py-3 text-center">
-                                                    <span
-                                                        className={`text-xs font-black px-2 py-0.5 rounded ${
-                                                            row.missedWorkdays === 0
-                                                                ? "text-emerald-700 bg-emerald-50"
-                                                                : row.missedWorkdays <= 2
-                                                                ? "text-amber-700 bg-amber-50"
-                                                                : "text-rose-700 bg-rose-50"
-                                                        }`}
-                                                    >
-                                                        {row.missedWorkdays} hari
-                                                    </span>
+                                                    {row.isNotYetJoined ? (
+                                                        <span className="text-xs font-semibold text-slate-400">-</span>
+                                                    ) : (
+                                                        <span
+                                                            className={`text-xs font-black px-2 py-0.5 rounded ${
+                                                                row.missedWorkdays === 0
+                                                                    ? "text-emerald-700 bg-emerald-50"
+                                                                    : row.missedWorkdays <= 2
+                                                                    ? "text-amber-700 bg-amber-50"
+                                                                    : "text-rose-700 bg-rose-50"
+                                                            }`}
+                                                        >
+                                                            {row.missedWorkdays} hari
+                                                        </span>
+                                                    )}
                                                 </td>
                                                 <td className="px-4 py-3 text-center text-xs font-bold text-gray-700">
                                                     {formatDateKey(row.lastAttendanceDate)}
@@ -2264,11 +2377,14 @@ export default function AttendanceDiligenceTab({
                                 {detailEmployee?.dept}
                             </span>
                             <span className="ml-auto text-sm font-black bg-slate-900 text-white px-3 py-1 rounded-lg">
-                                Kehadiran {detailEmployee?.weekdayPresentDays} / {detailEmployee?.totalWorkdaysRef} Hari ({detailEmployee?.attendanceRate}%)
+                                {detailEmployee?.isNotYetJoined
+                                    ? "Belum Bergabung"
+                                    : `Kehadiran ${detailEmployee?.weekdayPresentDays} / ${detailEmployee?.totalWorkdaysRef} Hari (${detailEmployee?.attendanceRate}%)`}
                             </span>
                         </DialogTitle>
                         <DialogDescription className="text-xs">
-                            NIK: {detailEmployee?.nik} • Periode:{" "}
+                            NIK: {detailEmployee?.nik}
+                            {detailEmployee?.joinDateKey ? ` • Bergabung: ${formatDateKey(detailEmployee.joinDateKey)}` : ""} • Periode:{" "}
                             <strong>{formatDateKey(effectiveStartKey, "d MMM yyyy")}</strong> s/d{" "}
                             <strong>{formatDateKey(effectiveEndKey, "d MMM yyyy")}</strong>
                         </DialogDescription>
@@ -2282,7 +2398,19 @@ export default function AttendanceDiligenceTab({
                                         Hadir Kerja
                                     </div>
                                     <div className="text-sm font-black text-emerald-900">
-                                        {detailEmployee.weekdayPresentDays} / {detailEmployee.totalWorkdaysRef}
+                                        {detailEmployee.isNotYetJoined
+                                            ? "Belum Bergabung"
+                                            : `${detailEmployee.weekdayPresentDays} / ${detailEmployee.totalWorkdaysRef}`}
+                                    </div>
+                                </div>
+                                <div className="bg-orange-50 border border-orange-200 rounded-lg p-2 text-center">
+                                    <div className="text-[10px] font-bold text-orange-700 uppercase">
+                                        Lembur
+                                    </div>
+                                    <div className="text-sm font-black text-orange-900">
+                                        {detailEmployee.weekendPresentDays > 0
+                                            ? `${detailEmployee.weekendPresentDays} Kali Lembur`
+                                            : "-"}
                                     </div>
                                 </div>
                                 <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-2 text-center">
@@ -2295,18 +2423,10 @@ export default function AttendanceDiligenceTab({
                                 </div>
                                 <div className="bg-blue-50 border border-blue-200 rounded-lg p-2 text-center">
                                     <div className="text-[10px] font-bold text-blue-700 uppercase">
-                                        Tepat Waktu
+                                        Tepat / Telat
                                     </div>
                                     <div className="text-sm font-black text-blue-900">
-                                        {detailEmployee.onTimeDays} hari
-                                    </div>
-                                </div>
-                                <div className="bg-amber-50 border border-amber-200 rounded-lg p-2 text-center">
-                                    <div className="text-[10px] font-bold text-amber-700 uppercase">
-                                        Telat
-                                    </div>
-                                    <div className="text-sm font-black text-amber-900">
-                                        {detailEmployee.lateDays} hari
+                                        {detailEmployee.onTimeDays} / {detailEmployee.lateDays}
                                     </div>
                                 </div>
                                 <div className="bg-slate-50 border border-slate-200 rounded-lg p-2 text-center">
@@ -2322,7 +2442,9 @@ export default function AttendanceDiligenceTab({
                                         Tidak Absen
                                     </div>
                                     <div className="text-sm font-black text-rose-900">
-                                        {detailEmployee.missedWorkdays} hari
+                                        {detailEmployee.isNotYetJoined
+                                            ? "-"
+                                            : `${detailEmployee.missedWorkdays} hari`}
                                     </div>
                                 </div>
                             </div>
