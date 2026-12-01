@@ -25,6 +25,7 @@ import {
     LayoutList,
     Table as TableIcon,
     MapPin,
+    FileDown,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -44,6 +45,7 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { resolveFileUrl } from "@/lib/utils";
+import { exportDiligencePdf, DiligencePdfEmployee } from "@/lib/diligencePdfExport";
 
 interface AttendanceDiligenceTabProps {
     isActive: boolean;
@@ -256,6 +258,8 @@ export default function AttendanceDiligenceTab({
     const [detailViewFilter, setDetailViewFilter] = useState<"all_workdays" | "recorded_only">("all_workdays");
     const [lightboxPhoto, setLightboxPhoto] = useState<PhotoLightboxData | null>(null);
     const [isExportingExcel, setIsExportingExcel] = useState(false);
+    const [isExportingPdf, setIsExportingPdf] = useState(false);
+    const [pdfProgress, setPdfProgress] = useState("");
 
     // Sync default range with monthly cutoff config when available
     useEffect(() => {
@@ -899,6 +903,130 @@ export default function AttendanceDiligenceTab({
         }
     };
 
+    const handleExportPdf = async (
+        singleRow?: EmployeeDiligenceRow,
+        singleRank?: number,
+        explicitFilter?: "all_workdays" | "recorded_only"
+    ) => {
+        try {
+            const targetRows = singleRow
+                ? [{ row: singleRow, rank: singleRank || 1 }]
+                : filteredAndSortedRows.map((row, idx) => ({ row, rank: idx + 1 }));
+
+            if (targetRows.length === 0) {
+                toast({
+                    title: "Tidak Ada Data",
+                    description: "Tidak ada karyawan untuk diekspor ke PDF.",
+                    variant: "destructive",
+                });
+                return;
+            }
+
+            setIsExportingPdf(true);
+            setPdfProgress("Menyiapkan dokumen PDF...");
+
+            const periodTitle =
+                periodMode === "all"
+                    ? `Keseluruhan Hari (${formatDateKey(effectiveStartKey, "d MMMM yyyy")} s/d ${formatDateKey(effectiveEndKey, "d MMMM yyyy")})`
+                    : `${formatDateKey(effectiveStartKey, "d MMMM yyyy")} s/d ${formatDateKey(effectiveEndKey, "d MMMM yyyy")}`;
+
+            // For multi-employee long all-time exports (>45 workdays), use recorded days so PDF stays crisp and fast;
+            // for standard ranges or single-employee exports, include all workdays (present + absent) or explicit filter.
+            const effectiveDayMode: "all_workdays" | "recorded_only" = explicitFilter
+                ? explicitFilter
+                : !singleRow && totalWorkdaysRef > 45
+                ? "recorded_only"
+                : "all_workdays";
+
+            const pdfEmployees: DiligencePdfEmployee[] = targetRows.map(({ row, rank }) => ({
+                rank,
+                userId: row.userId,
+                nama: row.nama,
+                nik: row.nik,
+                dept: row.dept,
+                isResigned: row.isResigned,
+                weekdayPresentDays: row.weekdayPresentDays,
+                weekendPresentDays: row.weekendPresentDays,
+                totalPresentDays: row.totalPresentDays,
+                photoProofDays: row.photoProofDays,
+                onTimeDays: row.onTimeDays,
+                lateDays: row.lateDays,
+                completeTapDays: row.completeTapDays,
+                forgotCheckOutDays: row.forgotCheckOutDays,
+                sickDays: row.sickDays,
+                permissionDays: row.permissionDays,
+                cutiDays: row.cutiDays,
+                missedWorkdays: row.missedWorkdays,
+                totalWorkdaysRef: row.totalWorkdaysRef,
+                attendanceRate: row.attendanceRate,
+                category: row.category,
+                categoryLabel: row.categoryLabel,
+                lastAttendanceLabel: formatDateKey(row.lastAttendanceDate),
+                days: buildDaysListForEmployee(row, effectiveDayMode),
+            }));
+
+            const singkatanPt =
+                config?.singkatanPt ||
+                import.meta.env.VITE_SINGKATAN_PT ||
+                "PT MIP";
+            const alamatPt = config?.alamatPt || "";
+            const logoUrl =
+                config?.logoUrl && config.logoUrl !== "/logo_elok_buah.jpg"
+                    ? config.logoUrl
+                    : null;
+            const themeColor = config?.themeColor || "#1e3a8a";
+
+            const safeEmpName = singleRow
+                ? `_${singleRow.nama.replace(/[^A-Za-z0-9]+/g, "_").replace(/^_|_$/g, "")}`
+                : "";
+            const periodSlug =
+                periodMode === "all"
+                    ? `Keseluruhan_${todayKey}`
+                    : `${effectiveStartKey}_sd_${effectiveEndKey}`;
+            const fileName = `Bukti_Kehadiran_Kerajinan_${singkatanPt.replace(/\s+/g, "_")}${safeEmpName}_${periodSlug}.pdf`;
+
+            await exportDiligencePdf({
+                employees: pdfEmployees,
+                company: {
+                    namaPt,
+                    singkatanPt,
+                    alamatPt,
+                    logoUrl,
+                    themeColor,
+                },
+                periodTitle,
+                totalWorkdaysRef,
+                kpi: {
+                    total: kpiStats.total,
+                    avgRate: kpiStats.avgRate,
+                    diligentCount: kpiStats.diligentCount,
+                    lowCount: kpiStats.lowCount,
+                    topName: kpiStats.topEmployee ? kpiStats.topEmployee.nama : "-",
+                    topRatio: kpiStats.topEmployee
+                        ? `Hadir ${kpiStats.topEmployee.weekdayPresentDays} / ${kpiStats.topEmployee.totalWorkdaysRef} Hari (${kpiStats.topEmployee.attendanceRate}%)`
+                        : "Belum ada data hadir",
+                },
+                fileName,
+                onProgress: (msg) => setPdfProgress(msg),
+            });
+
+            toast({
+                title: "Export PDF Berhasil",
+                description: `File ${fileName} berhasil diunduh lengkap dengan bukti & foto.`,
+            });
+        } catch (err: any) {
+            console.error("Gagal export PDF kerajinan:", err);
+            toast({
+                title: "Gagal Export PDF",
+                description: err?.message || "Terjadi kesalahan saat menyusun PDF.",
+                variant: "destructive",
+            });
+        } finally {
+            setIsExportingPdf(false);
+            setPdfProgress("");
+        }
+    };
+
     const getCategoryBadgeClass = (cat: EmployeeDiligenceRow["category"]) => {
         switch (cat) {
             case "sangat_rajin":
@@ -1238,6 +1366,17 @@ export default function AttendanceDiligenceTab({
                                 Tabel Ringkas
                             </button>
                         </div>
+
+                        <Button
+                            type="button"
+                            onClick={() => handleExportPdf()}
+                            disabled={isExportingPdf || isLoadingAttendance || filteredAndSortedRows.length === 0}
+                            className="gap-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold h-9 text-xs shadow-sm cursor-pointer"
+                            title="Unduh laporan PDF rapi berisi ringkasan & bukti foto kehadiran per karyawan"
+                        >
+                            <FileDown className="h-3.5 w-3.5" />
+                            {isExportingPdf ? (pdfProgress || "Menyusun PDF...") : "Export PDF (Bukti & Foto)"}
+                        </Button>
 
                         <Button
                             type="button"
@@ -1632,6 +1771,19 @@ export default function AttendanceDiligenceTab({
                                                             </div>
                                                         </div>
                                                     </div>
+
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="outline"
+                                                        disabled={isExportingPdf}
+                                                        onClick={() => handleExportPdf(row, idx + 1, cardDayFilter)}
+                                                        className="h-10 px-3 text-xs font-bold gap-1.5 bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100 cursor-pointer"
+                                                        title={`Export PDF bukti kehadiran & foto khusus ${row.nama}`}
+                                                    >
+                                                        <FileDown className="h-3.5 w-3.5" />
+                                                        PDF
+                                                    </Button>
 
                                                     <Button
                                                         type="button"
@@ -2144,9 +2296,30 @@ export default function AttendanceDiligenceTab({
                                         Hanya Hari Tercatat ({detailEmployee.dayMap.size})
                                     </button>
                                 </div>
-                                <span className="text-[11px] text-gray-500 font-medium">
-                                    Total {detailDaysList.length} baris hari
-                                </span>
+                                <div className="flex items-center gap-2">
+                                    <span className="text-[11px] text-gray-500 font-medium">
+                                        Total {detailDaysList.length} baris hari
+                                    </span>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        disabled={isExportingPdf}
+                                        onClick={() => {
+                                            const rankIdx = filteredAndSortedRows.findIndex(
+                                                (r) => r.userId === detailEmployee.userId
+                                            );
+                                            handleExportPdf(
+                                                detailEmployee,
+                                                rankIdx >= 0 ? rankIdx + 1 : 1,
+                                                detailViewFilter
+                                            );
+                                        }}
+                                        className="h-8 text-xs font-bold gap-1.5 bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+                                    >
+                                        <FileDown className="h-3.5 w-3.5" />
+                                        {isExportingPdf ? (pdfProgress || "Menyusun PDF...") : "Export PDF (+ Foto)"}
+                                    </Button>
+                                </div>
                             </div>
 
                             <div className="flex-1 min-h-0">
