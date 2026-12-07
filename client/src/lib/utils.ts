@@ -124,6 +124,101 @@ export async function safeCompressImage(
 }
 
 /**
+ * Prepares a file for reliable mobile FormData upload:
+ * - Images are resized & compressed to JPEG via Canvas (shrinking multi-MB phone photos to ~150-300KB).
+ * - Non-image files (e.g. PDF) and compression fallbacks are copied into an in-memory File so mobile
+ *   OS temporary content:// URIs cannot expire (preventing ERR_UPLOAD_FILE_CHANGED / Failed to fetch).
+ */
+export async function prepareUploadFile(
+  file: File,
+  options: { maxWidth?: number; maxHeight?: number; quality?: number } = {}
+): Promise<File> {
+  const { maxWidth = 1280, maxHeight = 1280, quality = 0.78 } = options;
+  const rawName = file.name || "dokumen";
+  const baseName = rawName.replace(/\.[^/.]+$/, "") || "dokumen";
+
+  const copyToMemory = async (src: File): Promise<File> => {
+    try {
+      const buf = await src.arrayBuffer();
+      return new File([buf], src.name || "dokumen", {
+        type: src.type || "application/octet-stream",
+        lastModified: Date.now(),
+      });
+    } catch {
+      return src;
+    }
+  };
+
+  const isImage =
+    file.type.startsWith("image/") ||
+    (!file.type && /\.(jpe?g|png|webp|bmp|gif)$/i.test(rawName));
+
+  if (!isImage) {
+    return copyToMemory(file);
+  }
+
+  try {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          let width = img.naturalWidth || img.width;
+          let height = img.naturalHeight || img.height;
+
+          if (width > height) {
+            if (width > maxWidth) {
+              height = Math.round((height * maxWidth) / width);
+              width = maxWidth;
+            }
+          } else {
+            if (height > maxHeight) {
+              width = Math.round((width * maxHeight) / height);
+              height = maxHeight;
+            }
+          }
+
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, width);
+          canvas.height = Math.max(1, height);
+
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            reject(new Error("Could not get canvas context"));
+            return;
+          }
+
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+          canvas.toBlob(
+            (b) => (b ? resolve(b) : reject(new Error("Canvas toBlob failed"))),
+            "image/jpeg",
+            quality
+          );
+        };
+        img.onerror = () => reject(new Error("Failed to decode image"));
+        img.src = objectUrl;
+      });
+
+      if (blob.size < file.size || file.size > 500 * 1024) {
+        return new File([blob], `${baseName}.jpg`, {
+          type: "image/jpeg",
+          lastModified: Date.now(),
+        });
+      }
+      return copyToMemory(file);
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  } catch (err) {
+    console.warn("Image preparation failed, copying original to memory:", err);
+    return copyToMemory(file);
+  }
+}
+
+/**
  * Uploads a file with progress tracking.
  * Returns the URL of the uploaded file on the server.
  */

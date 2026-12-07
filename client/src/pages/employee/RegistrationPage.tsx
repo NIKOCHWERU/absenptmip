@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter }
 import { Progress } from "@/components/ui/progress";
 import { useLocation } from "wouter";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { prepareUploadFile } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { Loader2, ChevronRight, ChevronLeft, Check, Camera, Upload, User, Briefcase, FileText, ImageIcon } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -58,26 +59,43 @@ export default function RegistrationPage() {
   });
 
   const [previews, setPreviews] = useState<{ ktp?: string; profile?: string; bpjs?: string; npwp?: string; kk?: string }>({});
+  const [selectedFiles, setSelectedFiles] = useState<{ ktp?: File; profile?: File; bpjs?: File; npwp?: File; kk?: File }>({});
+  const [processingFiles, setProcessingFiles] = useState(0);
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>, type: 'ktp' | 'profile' | 'bpjs' | 'npwp' | 'kk') => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>, type: 'ktp' | 'profile' | 'bpjs' | 'npwp' | 'kk') => {
     const file = e.target.files?.[0];
-    if (file) {
-      // Size Check: 30MB
-      if (file.size > 30 * 1024 * 1024) {
-        toast({
-          title: "File Terlalu Besar",
-          description: "Ukuran file maksimal adalah 30MB.",
-          variant: "destructive"
-        });
-        e.target.value = "";
-        return;
-      }
+    if (!file) return;
 
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setPreviews(prev => ({ ...prev, [type]: reader.result as string }));
-      };
-      reader.readAsDataURL(file);
+    const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+    const maxBytes = isPdf ? 15 * 1024 * 1024 : 30 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      toast({
+        title: "File Terlalu Besar",
+        description: isPdf ? "Ukuran dokumen PDF maksimal adalah 15MB." : "Ukuran file maksimal adalah 30MB.",
+        variant: "destructive"
+      });
+      e.target.value = "";
+      return;
+    }
+
+    setProcessingFiles((c) => c + 1);
+    try {
+      const prepared = await prepareUploadFile(file, { maxWidth: 1280, maxHeight: 1280, quality: 0.78 });
+      setSelectedFiles(prev => ({ ...prev, [type]: prepared }));
+      if (isPdf || prepared.type === "application/pdf") {
+        setPreviews(prev => ({ ...prev, [type]: `pdf:${prepared.name}` }));
+      } else {
+        setPreviews(prev => ({ ...prev, [type]: URL.createObjectURL(prepared) }));
+      }
+    } catch {
+      toast({
+        title: "Gagal Membaca File",
+        description: "File tidak dapat diproses. Silakan pilih ulang foto/dokumen.",
+        variant: "destructive"
+      });
+      e.target.value = "";
+    } finally {
+      setProcessingFiles((c) => Math.max(0, c - 1));
     }
   };
 
@@ -114,23 +132,25 @@ export default function RegistrationPage() {
       return; 
     }
 
+    if (processingFiles > 0) {
+      toast({
+        title: "Sedang Memproses Foto",
+        description: "Tunggu sebentar hingga foto selesai dikompresi.",
+      });
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const formData = new FormData();
       Object.keys(values).forEach(key => {
-        if (values[key]) formData.append(key, values[key]);
+        if (values[key]) formData.append(key, typeof values[key] === "string" ? values[key].trim() : values[key]);
       });
 
-      const ktpInput = document.getElementById('ktp-upload') as HTMLInputElement;
-      const profInput = document.getElementById('prof-upload') as HTMLInputElement;
-      const bpjsInput = document.getElementById('bpjs-upload') as HTMLInputElement;
-      const npwpInput = document.getElementById('npwp-upload') as HTMLInputElement;
-      const kkInput = document.getElementById('kk-upload') as HTMLInputElement;
-
       const missingList = emptyFields.map(f => f.name);
-      if (!ktpInput?.files?.[0]) missingList.push("Foto KTP");
-      if (!profInput?.files?.[0]) missingList.push("Foto Profil");
-      if (!kkInput?.files?.[0]) missingList.push("Dokumen KK");
+      if (!selectedFiles.ktp) missingList.push("Foto KTP");
+      if (!selectedFiles.profile) missingList.push("Foto Profil");
+      if (!selectedFiles.kk) missingList.push("Dokumen KK");
       if (missingList.length > 0) {
         const proceed = window.confirm(
           `Ada data yang belum diisi:\n• ${missingList.join("\n• ")}\n\nYakin ingin melanjutkan pendaftaran?`
@@ -140,43 +160,38 @@ export default function RegistrationPage() {
           return;
         }
       }
-      if (false && !ktpInput?.files?.[0]) {
-        toast({ title: "Peringatan", description: "Foto KTP wajib diunggah.", variant: "destructive" });
-        setIsSubmitting(false);
-        return;
-      }
-      if (false && !profInput?.files?.[0]) {
-        toast({ title: "Peringatan", description: "Foto Profil wajib diunggah.", variant: "destructive" });
-        setIsSubmitting(false);
-        return;
-      }
-      if (false && !kkInput?.files?.[0]) {
-        toast({ title: "Peringatan", description: "Dokumen KK wajib diunggah.", variant: "destructive" });
-        setIsSubmitting(false);
-        return;
-      }
 
-      if (ktpInput?.files?.[0]) formData.append('ktpPhoto', ktpInput.files[0]);
-      if (profInput?.files?.[0]) formData.append('profilePhoto', profInput.files[0]);
-      if (bpjsInput?.files?.[0]) formData.append('bpjsPhoto', bpjsInput.files[0]);
-      if (npwpInput?.files?.[0]) formData.append('npwpPhoto', npwpInput.files[0]);
-      if (kkInput?.files?.[0]) formData.append('kkPhoto', kkInput.files[0]);
+      if (selectedFiles.ktp) formData.append('ktpPhoto', selectedFiles.ktp, selectedFiles.ktp.name);
+      if (selectedFiles.profile) formData.append('profilePhoto', selectedFiles.profile, selectedFiles.profile.name);
+      if (selectedFiles.bpjs) formData.append('bpjsPhoto', selectedFiles.bpjs, selectedFiles.bpjs.name);
+      if (selectedFiles.npwp) formData.append('npwpPhoto', selectedFiles.npwp, selectedFiles.npwp.name);
+      if (selectedFiles.kk) formData.append('kkPhoto', selectedFiles.kk, selectedFiles.kk.name);
 
-      const res = await fetch("/api/register-data", {
-        method: "POST",
-        body: formData,
-        credentials: "include",
-      });
-      
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({ message: "Terjadi kesalahan" }));
-        
-        // Handle Nginx 413 specifically if possible
-        if (res.status === 413) {
-           throw new Error("File terlalu besar (Proxy Server menolak). Pastikan Nginx client_max_body_size sudah diatur.");
+      let res: Response;
+      try {
+        res = await fetch("/api/register-data", {
+          method: "POST",
+          body: formData,
+          credentials: "include",
+        });
+      } catch {
+        if (typeof navigator !== "undefined" && !navigator.onLine) {
+          throw new Error("Koneksi internet terputus. Periksa jaringan Anda lalu coba kirim ulang.");
         }
-        
-        throw new Error(errData.message || "Gagal mendaftar");
+        throw new Error(
+          "Gagal terhubung ke server saat mengirim pendaftaran. Pastikan koneksi internet stabil dan ukuran dokumen tidak terlalu besar, lalu coba lagi."
+        );
+      }
+
+      if (!res.ok) {
+        if (res.status === 413) {
+          throw new Error("Ukuran total foto/dokumen terlalu besar. Silakan unggah ulang dokumen dengan ukuran lebih kecil.");
+        }
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          throw new Error("Server sedang sibuk atau koneksi timeout. Tunggu beberapa detik lalu coba kirim ulang.");
+        }
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.message || `Gagal mendaftar (Kode ${res.status})`);
       }
       
       toast({
@@ -565,7 +580,7 @@ export default function RegistrationPage() {
                               className="flex flex-col items-center justify-center w-full h-32 sm:h-40 border-2 border-dashed border-slate-300 rounded-xl cursor-pointer bg-slate-50 hover:bg-slate-100 hover:border-primary transition-all overflow-hidden"
                             >
                               {previews.kk ? (
-                                previews.kk.startsWith('data:application/pdf') 
+                                previews.kk.startsWith('data:application/pdf') || previews.kk.startsWith('pdf:')
                                   ? <div className="flex flex-col items-center justify-center h-full text-primary"><FileText className="w-10 h-10 mb-2" /><span className="text-xs font-bold">PDF Terpilih</span></div>
                                   : <img src={previews.kk} className="w-full h-full object-cover" />
                               ) : (
@@ -604,9 +619,13 @@ export default function RegistrationPage() {
                 <Button 
                   type="submit" 
                   className="px-8 h-11 font-bold shadow-lg shadow-primary/30" 
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || processingFiles > 0}
                 >
-                  {isSubmitting ? (
+                  {processingFiles > 0 ? (
+                    <>
+                      <Loader2 className="w-4 h-4 mr-2 animate-spin" /> Memproses foto...
+                    </>
+                  ) : isSubmitting ? (
                     <>
                       <Loader2 className="w-4 h-4 mr-2 animate-spin" /> Mengirim...
                     </>

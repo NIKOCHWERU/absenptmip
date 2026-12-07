@@ -278,6 +278,8 @@ async function runAutoMigrations() {
     await checkAndAddColumn("users", "npwp_photo_url", "VARCHAR(512) NULL");
     await checkAndAddColumn("users", "bpjs_photo_url", "VARCHAR(512) NULL");
     await checkAndAddColumn("users", "ktp_photo_url", "VARCHAR(512) NULL");
+    await checkAndAddColumn("users", "kk_number", "VARCHAR(50) NULL");
+    await checkAndAddColumn("users", "kk_photo_url", "VARCHAR(512) NULL");
 
     await checkAndAddColumn("attendance", "late_reason", "TEXT NULL");
     await checkAndAddColumn("attendance", "late_reason_photo", "VARCHAR(255) NULL");
@@ -336,6 +338,19 @@ async function startServer() {
   app.use("/uploads", express.static(uploadDir));
   
   registerRoutes(app);
+
+  // Clean JSON error handler for /api/* (e.g. Multer/body errors) so clients never receive unparsed HTML
+  app.use("/api", (err: any, _req: Request, res: Response, _next: NextFunction) => {
+    console.error("API middleware error:", err);
+    if (res.headersSent) return;
+    const status = err?.status || err?.statusCode || (err?.name === "MulterError" ? 400 : 500);
+    const message =
+      err?.code === "LIMIT_FILE_SIZE"
+        ? "Ukuran file melebihi batas yang diizinkan."
+        : err?.message || "Terjadi kesalahan pada server.";
+    res.status(status).json({ message });
+  });
+
   startBackupScheduler();
   startAutoCheckoutScheduler();
 

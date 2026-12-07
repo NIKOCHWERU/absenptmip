@@ -127,15 +127,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const registerMutation = useMutation<any, Error, any>({
     mutationFn: async (userData) => {
       const isFormData = userData instanceof FormData;
-      const res = await fetch("/api/register", {
-        method: "POST",
-        headers: isFormData ? undefined : { "Content-Type": "application/json" },
-        body: isFormData ? userData : JSON.stringify(userData),
-        credentials: "include",
-      });
+      let res: Response;
+      try {
+        res = await fetch("/api/register", {
+          method: "POST",
+          headers: isFormData ? undefined : { "Content-Type": "application/json" },
+          body: isFormData ? userData : JSON.stringify(userData),
+          credentials: "include",
+        });
+      } catch {
+        if (typeof navigator !== "undefined" && !navigator.onLine) {
+          throw new Error("Koneksi internet terputus. Periksa jaringan Anda lalu coba kirim ulang.");
+        }
+        throw new Error(
+          "Gagal terhubung ke server saat mengirim pendaftaran. Pastikan koneksi internet stabil dan ukuran dokumen tidak terlalu besar, lalu coba lagi."
+        );
+      }
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.message || "Registrasi gagal");
+        if (res.status === 413) {
+          throw new Error("Ukuran total foto/dokumen terlalu besar. Silakan unggah ulang dokumen dengan ukuran lebih kecil.");
+        }
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          throw new Error("Server sedang sibuk atau koneksi timeout. Tunggu beberapa detik lalu coba kirim ulang.");
+        }
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.message || `Registrasi gagal (Kode ${res.status})`);
       }
       return await res.json();
     },

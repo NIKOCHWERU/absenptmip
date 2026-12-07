@@ -858,7 +858,18 @@ export function registerRoutes(app: Express) {
       { name: "kkPhoto", maxCount: 1 },
     ]),
     async (req: Request, res: Response) => {
-      const files = req.files as { [fieldname: string]: Express.Multer.File[] };
+      const files = req.files as { [fieldname: string]: Express.Multer.File[] } | undefined;
+      const cleanupUploadedFiles = () => {
+        if (!files) return;
+        for (const list of Object.values(files)) {
+          for (const f of list || []) {
+            if (f?.path) {
+              try { fs.unlinkSync(f.path); } catch (_) { /* ignore */ }
+            }
+          }
+        }
+      };
+
       const {
         username, // The NIK is passed as username for login purposes
         password,
@@ -882,69 +893,91 @@ export function registerRoutes(app: Express) {
         registrationCode,
       } = req.body;
 
+      const cleanUsername = String(username || "").trim();
+      const cleanNik = String(nik || "").trim();
+      const cleanPassword = String(password || "").trim();
+      const cleanFullName = String(fullName || "").trim();
+
       const VALID_REGISTRATION_CODE = "DAFTARPTMIPKRW";
       if (String(registrationCode || "").trim().toUpperCase() !== VALID_REGISTRATION_CODE) {
+        cleanupUploadedFiles();
         return res.status(403).json({
           message: "Kode Pendaftaran tidak valid! Silakan hubungi HRD / Admin PT MIP untuk mendapatkan Kode Pendaftaran resmi.",
         });
       }
 
-      if (!username || !password || !fullName || !nik) {
+      if (!cleanUsername || !cleanPassword || !cleanFullName || !cleanNik) {
+        cleanupUploadedFiles();
         return res.status(400).json({ message: "Data utama tidak lengkap" });
       }
 
-      if (/zz\s*probe|bot|scanner|test\s*probe/i.test(String(fullName))) {
+      if (/zz\s*probe|bot|scanner|test\s*probe/i.test(cleanFullName)) {
+        cleanupUploadedFiles();
         return res.status(403).json({ message: "Pendaftaran ditolak oleh sistem keamanan anti-bot." });
       }
 
-
-      if (!username || !password || !fullName || !nik) {
-        return res.status(400).json({ message: "Data utama tidak lengkap" });
-      }
-
       try {
-        const [existingUser] = await db.select().from(users).where(eq(users.username, username)).limit(1);
+        const [existingUser] = await db
+          .select()
+          .from(users)
+          .where(or(eq(users.username, cleanUsername), eq(users.nik, cleanNik)))
+          .limit(1);
         if (existingUser) {
+          cleanupUploadedFiles();
           return res.status(400).json({ message: "Username/NIK sudah terdaftar" });
         }
 
-        const hashedPassword = await hashPassword(password);
-        
+        const [
+          hashedPassword,
+          ktpPhotoUrl,
+          bpjsPhotoUrl,
+          npwpPhotoUrl,
+          photoUrl,
+          kkPhotoUrl,
+        ] = await Promise.all([
+          hashPassword(cleanPassword),
+          files?.ktpPhoto?.[0] ? processSingleUpload(files.ktpPhoto[0], "document", cleanFullName, "KTP") : Promise.resolve(null),
+          files?.bpjsPhoto?.[0] ? processSingleUpload(files.bpjsPhoto[0], "document", cleanFullName, "BPJS") : Promise.resolve(null),
+          files?.npwpPhoto?.[0] ? processSingleUpload(files.npwpPhoto[0], "document", cleanFullName, "NPWP") : Promise.resolve(null),
+          files?.photo?.[0] ? processSingleUpload(files.photo[0], "profile", cleanFullName, "Profil") : Promise.resolve(null),
+          files?.kkPhoto?.[0] ? processSingleUpload(files.kkPhoto[0], "document", cleanFullName, "KK") : Promise.resolve(null),
+        ]);
+
         const insertData: any = {
-          username,
-          nik,
+          username: cleanUsername,
+          nik: cleanNik,
           password: hashedPassword,
-          fullName: fullName ? fullName.trim().toUpperCase() : "",
-          email,
-          phoneNumber,
-          birthPlace: birthPlace ? toTitleCase(birthPlace) : null,
+          fullName: cleanFullName.toUpperCase(),
+          email: email ? String(email).trim() : null,
+          phoneNumber: phoneNumber ? String(phoneNumber).trim() : null,
+          birthPlace: birthPlace ? toTitleCase(String(birthPlace).trim()) : null,
           birthDate: birthDate || null,
           gender,
           religion,
-          address: address ? toTitleCase(address) : null,
-          npwp,
-          bpjs,
-          bankAccount,
-          branch: branch ? toTitleCase(branch) : null,
-          position: position ? toTitleCase(position) : null,
+          address: address ? toTitleCase(String(address).trim()) : null,
+          npwp: npwp ? String(npwp).trim() : null,
+          bpjs: bpjs ? String(bpjs).trim() : null,
+          bankAccount: bankAccount ? String(bankAccount).trim() : null,
+          branch: branch ? toTitleCase(String(branch).trim()) : null,
+          position: position ? toTitleCase(String(position).trim()) : null,
           employmentStatus,
-          joinDate,
-          kkNumber,
+          joinDate: joinDate || null,
+          kkNumber: kkNumber ? String(kkNumber).trim() : null,
+          ktpPhotoUrl,
+          bpjsPhotoUrl,
+          npwpPhotoUrl,
+          photoUrl,
+          kkPhotoUrl,
           role: "employee",
           registrationStatus: "pending", // Directly to pending because they complete it upfront
         };
-
-        insertData.ktpPhotoUrl = files?.ktpPhoto?.[0] ? await processSingleUpload(files.ktpPhoto[0], "document", fullName, "KTP") : null;
-        insertData.bpjsPhotoUrl = files?.bpjsPhoto?.[0] ? await processSingleUpload(files.bpjsPhoto[0], "document", fullName, "BPJS") : null;
-        insertData.npwpPhotoUrl = files?.npwpPhoto?.[0] ? await processSingleUpload(files.npwpPhoto[0], "document", fullName, "NPWP") : null;
-        insertData.photoUrl = files?.photo?.[0] ? await processSingleUpload(files.photo[0], "profile", fullName, "Profil") : null;
-        insertData.kkPhotoUrl = files?.kkPhoto?.[0] ? await processSingleUpload(files.kkPhoto[0], "document", fullName, "KK") : null;
 
         await (db.insert(users) as any).values(insertData);
 
         res.status(201).json({ message: "Registrasi berhasil, akun sedang dievaluasi HRD." });
       } catch (err: any) {
-        res.status(500).json({ message: err.message });
+        console.error("register error:", err);
+        res.status(500).json({ message: err.message || "Terjadi kesalahan saat menyimpan pendaftaran." });
       }
     }
   );
@@ -1019,22 +1052,26 @@ export function registerRoutes(app: Express) {
 
         const uploadName = fullName || (req.user as any).fullName || (req.user as any).username;
 
-        // Upload documents
-        if (files?.ktpPhoto?.[0]) {
-          updates.ktpPhotoUrl = await processSingleUpload(files.ktpPhoto[0], "document", uploadName, "KTP");
-        }
-        if (files?.profilePhoto?.[0]) {
-          updates.photoUrl = await processSingleUpload(files.profilePhoto[0], "profile", uploadName, "Profil");
-        }
-        if (files?.bpjsPhoto?.[0]) {
-          updates.bpjsPhotoUrl = await processSingleUpload(files.bpjsPhoto[0], "document", uploadName, "BPJS");
-        }
-        if (files?.npwpPhoto?.[0]) {
-          updates.npwpPhotoUrl = await processSingleUpload(files.npwpPhoto[0], "document", uploadName, "NPWP");
-        }
-        if (files?.kkPhoto?.[0]) {
-          updates.kkPhotoUrl = await processSingleUpload(files.kkPhoto[0], "document", uploadName, "KK");
-        }
+        // Upload documents in parallel to avoid slow sequential Google Drive round-trips
+        const [
+          ktpPhotoUrl,
+          photoUrl,
+          bpjsPhotoUrl,
+          npwpPhotoUrl,
+          kkPhotoUrl,
+        ] = await Promise.all([
+          files?.ktpPhoto?.[0] ? processSingleUpload(files.ktpPhoto[0], "document", uploadName, "KTP") : Promise.resolve(undefined),
+          files?.profilePhoto?.[0] ? processSingleUpload(files.profilePhoto[0], "profile", uploadName, "Profil") : Promise.resolve(undefined),
+          files?.bpjsPhoto?.[0] ? processSingleUpload(files.bpjsPhoto[0], "document", uploadName, "BPJS") : Promise.resolve(undefined),
+          files?.npwpPhoto?.[0] ? processSingleUpload(files.npwpPhoto[0], "document", uploadName, "NPWP") : Promise.resolve(undefined),
+          files?.kkPhoto?.[0] ? processSingleUpload(files.kkPhoto[0], "document", uploadName, "KK") : Promise.resolve(undefined),
+        ]);
+
+        if (ktpPhotoUrl !== undefined) updates.ktpPhotoUrl = ktpPhotoUrl;
+        if (photoUrl !== undefined) updates.photoUrl = photoUrl;
+        if (bpjsPhotoUrl !== undefined) updates.bpjsPhotoUrl = bpjsPhotoUrl;
+        if (npwpPhotoUrl !== undefined) updates.npwpPhotoUrl = npwpPhotoUrl;
+        if (kkPhotoUrl !== undefined) updates.kkPhotoUrl = kkPhotoUrl;
 
         await db.update(users).set(updates).where(eq(users.id, userId));
 
