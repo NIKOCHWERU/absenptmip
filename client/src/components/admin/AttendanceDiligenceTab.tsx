@@ -48,6 +48,7 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { resolveFileUrl } from "@/lib/utils";
+import { resolveEffectiveDayShift } from "@/lib/attendance";
 import { exportDiligenceHtmlForPrint, DiligencePdfEmployee } from "@/lib/diligencePdfExport";
 
 interface AttendanceDiligenceTabProps {
@@ -425,6 +426,32 @@ export default function AttendanceDiligenceTab({
 
             const sortedDateKeys = Array.from(userDateMap.keys()).sort();
 
+            const weekdayShiftSet = new Set<string>();
+            const weekdayShiftCounts = new Map<string, number>();
+            let latestWeekdayShift = "";
+            for (const dKey of sortedDateKeys) {
+                const dObj = parseDateKeyNoon(dKey);
+                const dow = dObj.getDay();
+                if (dow === 0 || dow === 6) continue;
+                const dayRecs = userDateMap.get(dKey) || [];
+                for (const rec of dayRecs) {
+                    const s = rec.shift?.trim();
+                    if (s && s !== "-") {
+                        weekdayShiftSet.add(s);
+                        weekdayShiftCounts.set(s, (weekdayShiftCounts.get(s) || 0) + 1);
+                        latestWeekdayShift = s;
+                    }
+                }
+            }
+            let primaryWeekdayShift = latestWeekdayShift;
+            let bestShiftCount = 0;
+            weekdayShiftCounts.forEach((cnt, sName) => {
+                if (cnt > bestShiftCount) {
+                    bestShiftCount = cnt;
+                    primaryWeekdayShift = sName;
+                }
+            });
+
             for (const dKey of sortedDateKeys) {
                 const dayRecs = userDateMap.get(dKey) || [];
                 const dObj = parseDateKeyNoon(dKey);
@@ -434,8 +461,14 @@ export default function AttendanceDiligenceTab({
                 const presentRecs = dayRecs.filter(
                     (a) =>
                         (a.checkIn || a.status === "present" || a.status === "late") &&
-                        !["sick", "permission", "cuti", "off", "absent"].includes(
-                            a.status || ""
+                        (
+                            !["sick", "permission", "cuti", "off", "absent"].includes(a.status || "") ||
+                            // Kehadiran di akhir pekan yang berakhir via tombol Pulang Cepat (permission)
+                            // tetap merupakan kerja lembur akhir pekan yang sah
+                            (isWeekend &&
+                                a.status === "permission" &&
+                                Boolean(a.checkIn) &&
+                                !/sebelum kerja/i.test(a.notes || ""))
                         )
                 );
 
@@ -459,8 +492,18 @@ export default function AttendanceDiligenceTab({
                     .filter(Boolean)
                     .join(" • ");
 
-                const shiftName =
+                const rawShiftName =
                     dayRecs.find((r) => r.shift && r.shift !== "-")?.shift || "-";
+                const isOvertimeDay =
+                    isWeekend || dayRecs.some((r) => /lembur|\bspl\b/i.test(r.notes || ""));
+                const shiftName = resolveEffectiveDayShift({
+                    rawShift: rawShiftName,
+                    userShift: (user as any).shift,
+                    weekdayShifts: weekdayShiftSet,
+                    primaryWeekdayShift,
+                    isWeekend,
+                    isOvertime: isOvertimeDay,
+                });
 
                 if (isPresent) {
                     const isLate = presentRecs.some((r) => r.status === "late");
@@ -548,8 +591,8 @@ export default function AttendanceDiligenceTab({
                         shortDateLabel: format(dObj, "d MMM", { locale: id }),
                         isWeekend,
                         statusType,
-                        checkInStr: "-",
-                        checkOutStr: "-",
+                        checkInStr: formatTimeOnly(checkInRec?.checkIn),
+                        checkOutStr: formatTimeOnly(checkOutRec?.checkOut),
                         checkInPhoto,
                         checkOutPhoto,
                         lateReasonPhoto,

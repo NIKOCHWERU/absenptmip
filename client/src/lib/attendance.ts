@@ -156,3 +156,86 @@ export function calculateDailyTotal(records: Attendance[]): {
 
     return { totalWorkMins, totalBreakMins, netWorkMins, hasAllCheckOuts };
 }
+
+/**
+ * Normalizes a shift name into its department/team base key so variations like
+ * "TIM STAMPING SHIFT 1" and "TIM STAMPING ( SHIFT 2 )" match each other,
+ * while "ADMIN & ENGINEER" stays distinct.
+ */
+export function getShiftDepartmentKey(shiftName?: string | null): string {
+    if (!shiftName) return "";
+    return shiftName
+        .toLowerCase()
+        .replace(/\(.*?\)/g, " ")
+        .replace(/\b(shift|shif|long\s*shift|longshift|reguler|regular|pagi|siang|sore|malam|middle|normal)\b/g, " ")
+        .replace(/\b\d+\b/g, " ")
+        .replace(/[^a-z]+/g, " ")
+        .trim();
+}
+
+/**
+ * Resolves the effective shift name to display for an attendance day.
+ * On weekends or overtime days, prevents unrelated department shifts
+ * (such as ADMIN & ENGINEER selected during 08:00 Saturday overtime)
+ * from replacing the employee's actual regular shift.
+ */
+export function resolveEffectiveDayShift(params: {
+    rawShift?: string | null;
+    userShift?: string | null;
+    weekdayShifts?: Iterable<string>;
+    primaryWeekdayShift?: string | null;
+    isWeekend: boolean;
+    isOvertime?: boolean;
+}): string {
+    const raw = params.rawShift && params.rawShift.trim() !== "-" ? params.rawShift.trim() : "";
+    const userShift = params.userShift && params.userShift.trim() !== "-" ? params.userShift.trim() : "";
+    const primaryWeekday = params.primaryWeekdayShift && params.primaryWeekdayShift.trim() !== "-"
+        ? params.primaryWeekdayShift.trim()
+        : "";
+    // The shift the employee actually works on weekdays is more reliable than
+    // the profile shift, which may be a general/default value.
+    const fallback = primaryWeekday || userShift;
+
+    if (!params.isWeekend && !params.isOvertime) {
+        return raw || "-";
+    }
+
+    if (!raw) {
+        return fallback || "-";
+    }
+
+    if (!fallback) {
+        return raw;
+    }
+
+    const rawLower = raw.toLowerCase();
+    if (rawLower === fallback.toLowerCase()) {
+        return fallback;
+    }
+
+    const weekdayList = params.weekdayShifts ? Array.from(params.weekdayShifts) : [];
+    if (weekdayList.some((w) => w.trim().toLowerCase() === rawLower)) {
+        return raw;
+    }
+
+    const rawDept = getShiftDepartmentKey(raw);
+    const weekdayDepts = new Set<string>();
+    if (primaryWeekday) {
+        const d = getShiftDepartmentKey(primaryWeekday);
+        if (d) weekdayDepts.add(d);
+    }
+    for (const w of weekdayList) {
+        const d = getShiftDepartmentKey(w);
+        if (d) weekdayDepts.add(d);
+    }
+
+    // Keep the raw shift only when it belongs to the employee's own department
+    // (for example SHIFT 1 vs SHIFT 2 on the same team). Otherwise use the
+    // employee's regular weekday shift, not an unrelated Weekend/Overtime shift.
+    if (rawDept && weekdayDepts.has(rawDept)) {
+        return raw;
+    }
+
+    return fallback;
+}
+
