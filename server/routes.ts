@@ -488,6 +488,56 @@ async function getEffectiveShiftForUser(userId: number, shiftIdHint?: number | n
   return firstShift || null;
 }
 
+function getShiftDeptKey(shiftName?: string | null): string {
+  if (!shiftName) return "";
+  return shiftName
+    .toLowerCase()
+    .replace(/\(.*?\)/g, " ")
+    .replace(/\b(shift|shif|long\s*shift|longshift|reguler|regular|pagi|siang|sore|malam|middle|normal)\b/g, " ")
+    .replace(/\b\d+\b/g, " ")
+    .replace(/[^a-z]+/g, " ")
+    .trim();
+}
+
+async function resolveUserOwnShift(userId: number): Promise<{ shiftName: string | null; shiftId: number | null }> {
+  const [user] = await db.select({ shift: users.shift }).from(users).where(eq(users.id, userId)).limit(1);
+  let shiftName = user?.shift && user.shift.trim() !== "" && user.shift.trim() !== "-" ? user.shift.trim() : null;
+
+  if (!shiftName) {
+    const recentRows = await db
+      .select({ date: attendance.date, shift: attendance.shift, shiftId: attendance.shiftId })
+      .from(attendance)
+      .where(eq(attendance.userId, userId))
+      .orderBy(desc(attendance.date), desc(attendance.id))
+      .limit(20);
+
+    for (const r of recentRows) {
+      const dStr = r.date instanceof Date ? r.date.toISOString().split("T")[0] : String(r.date).split("T")[0];
+      const dow = dStr ? new Date(`${dStr}T12:00:00+07:00`).getDay() : -1;
+      if (dow === 0 || dow === 6) continue;
+      if (r.shift && r.shift.trim() !== "" && r.shift.trim() !== "-") {
+        shiftName = r.shift.trim();
+        break;
+      }
+    }
+  }
+
+  if (!shiftName) {
+    return { shiftName: null, shiftId: null };
+  }
+
+  const [matched] = await db
+    .select({ id: shifts.id, name: shifts.name })
+    .from(shifts)
+    .where(or(eq(shifts.name, shiftName), sql`CAST(${shifts.id} AS CHAR) = ${shiftName}`))
+    .limit(1);
+
+  return {
+    shiftName: matched?.name || shiftName,
+    shiftId: matched?.id || null,
+  };
+}
+
 export function registerRoutes(app: Express) {
   
   // Dynamic Manifest serving for PWA
@@ -1249,13 +1299,16 @@ export function registerRoutes(app: Express) {
       try {
         let shiftRecord: any = null;
         if (Number(shiftId) < 0) {
-          // It's a system default shift (e.g. -1 for 08:00 - 17:00)
+          // It's a system default or weekend/user fallback shift (e.g. -1 or -98)
+          const customShiftName = typeof req.body.shift === "string" && req.body.shift.trim() && req.body.shift.trim() !== "-"
+            ? req.body.shift.trim()
+            : "Shift Reguler";
           shiftRecord = {
             id: Number(shiftId),
-            name: "Shift Reguler",
+            name: customShiftName,
             checkInTime: "08:00",
             checkOutTime: "17:00",
-            description: "Shift Reguler Default"
+            description: "Shift Reguler / Lembur"
           };
         } else {
           const [found] = await db.select().from(shifts).where(eq(shifts.id, Number(shiftId))).limit(1);
@@ -1267,6 +1320,22 @@ export function registerRoutes(app: Express) {
         }
 
         const adminDate = getAdminDate(shiftRecord.checkInTime);
+        const adminDow = new Date(`${adminDate}T12:00:00+07:00`).getDay();
+        const isWeekendDate = adminDow === 0 || adminDow === 6;
+
+        let effectiveShiftName = shiftRecord.name;
+        let effectiveShiftId = Number(shiftId);
+        if (isWeekendDate) {
+          const ownShift = await resolveUserOwnShift(userId);
+          if (ownShift.shiftName) {
+            const incomingDept = getShiftDeptKey(shiftRecord.name);
+            const ownDept = getShiftDeptKey(ownShift.shiftName);
+            if (!incomingDept || (ownDept && incomingDept !== ownDept)) {
+              effectiveShiftName = ownShift.shiftName;
+              if (ownShift.shiftId) effectiveShiftId = ownShift.shiftId;
+            }
+          }
+        }
 
         // 1. Fake GPS detection
         const acc = Number(accuracy);
@@ -1322,9 +1391,9 @@ export function registerRoutes(app: Express) {
           return res.status(400).json({ message: "Batas absensi harian (5 sesi) telah tercapai." });
         }
 
-        // 3. Check for Lateness (Only on Session 1)
+        // 3. Check for Lateness (Only on Session 1 on regular weekdays; weekends are overtime)
         let statusValue: "present" | "late" = "present";
-        if (nextSessionNum === 1) {
+        if (nextSessionNum === 1 && !isWeekendDate) {
           const utc = new Date();
           const wib = new Date(utc.getTime() + 7 * 60 * 60 * 1000);
           const currentMinutes = wib.getUTCHours() * 60 + wib.getUTCMinutes();
@@ -1357,8 +1426,8 @@ export function registerRoutes(app: Express) {
           checkIn: new Date(),
           checkInPhoto,
           checkInLocation: activeAddress || `Lat: ${latitude || 'UND'}, Lng: ${longitude || 'UND'}`,
-          shiftId: Number(shiftId),
-          shift: shiftRecord.name,
+          shiftId: effectiveShiftId,
+          shift: effectiveShiftName,
           sessionNumber: nextSessionNum,
           status: statusValue,
           lateReason: statusValue === "late" ? lateReason : null,
@@ -1599,6 +1668,7 @@ export function registerRoutes(app: Express) {
         ? `[${labelType} sebelum kerja] ${notes}`
         : `${labelType} - tidak masuk kerja`;
 
+      const ownShiftForPermit = await resolveUserOwnShift(userId);
       const newAttendance = {
         userId,
         date: adminDate,
@@ -1608,6 +1678,8 @@ export function registerRoutes(app: Express) {
         checkInLocation: location || null,
         checkIn: now,
         checkOut: now,
+        shiftId: ownShiftForPermit.shiftId,
+        shift: ownShiftForPermit.shiftName,
         sessionNumber: todaySessions.length + 1,
       };
 
@@ -1849,11 +1921,14 @@ export function registerRoutes(app: Express) {
 
       if (todaySessions.length === 0) {
         // Auto-create attendance record for today if not present
+        const ownShiftForOt = await resolveUserOwnShift(userId);
         const insertRes: any = await db.insert(attendance).values({
           userId: userId,
           date: adminDate,
           status: "present",
           checkIn: new Date(),
+          shiftId: ownShiftForOt.shiftId,
+          shift: ownShiftForOt.shiftName,
           notes: "Auto-absen untuk Sesi Lembur"
         });
         const newAttId = insertRes[0]?.insertId || insertRes?.insertId;
@@ -2452,11 +2527,14 @@ export function registerRoutes(app: Express) {
         let attRecord = await db.select().from(attendance).where(and(eq(attendance.userId, targetId), eq(attendance.date, date))).limit(1);
         let attendanceId: number;
         if (attRecord.length === 0) {
+          const ownShiftForSpl = await resolveUserOwnShift(targetId);
           const insertRes: any = await db.insert(attendance).values({
             userId: targetId,
             date: date,
             status: "present",
             checkIn: null,
+            shiftId: ownShiftForSpl.shiftId,
+            shift: ownShiftForSpl.shiftName,
             notes: "Penugasan Lembur SPL"
           });
           attendanceId = insertRes[0]?.insertId || insertRes?.insertId;
@@ -2536,11 +2614,14 @@ export function registerRoutes(app: Express) {
         const otDate = date || (startTime ? startTime.split('T')[0] : getAdminDate());
         let attRecord = await db.select().from(attendance).where(and(eq(attendance.userId, Number(userId)), eq(attendance.date, otDate))).limit(1);
         if (attRecord.length === 0) {
+          const ownShiftForManualOt = await resolveUserOwnShift(Number(userId));
           const insertRes: any = await db.insert(attendance).values({
             userId: Number(userId),
             date: otDate,
             status: "present",
             checkIn: null,
+            shiftId: ownShiftForManualOt.shiftId,
+            shift: ownShiftForManualOt.shiftName,
             notes: "Lembur Manual Admin"
           });
           targetAttId = insertRes[0]?.insertId || insertRes?.insertId;

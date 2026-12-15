@@ -10,7 +10,7 @@ import { ChevronLeft, ChevronRight, FileDown, ArrowLeft, Search, ArrowUpDown, Me
 import { useLocation } from "wouter";
 import { Input } from "@/components/ui/input";
 import { differenceInMinutes } from "date-fns";
-import { calculateDailyTotal, calculateDuration, formatDuration, calculateDurationSeconds, formatDurationFull } from "@/lib/attendance";
+import { calculateDailyTotal, calculateDuration, formatDuration, calculateDurationSeconds, formatDurationFull, resolveEffectiveDayShift } from "@/lib/attendance";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { Label } from "@/components/ui/label";
@@ -891,6 +891,61 @@ export default function RecapPage() {
                 return timeB - timeA;
             }
         });
+
+    const userWeekdayShiftInfo = useMemo(() => {
+        const infoMap = new Map<number, { weekdayShifts: Set<string>; primaryWeekdayShift: string }>();
+        const countByUser = new Map<number, Map<string, number>>();
+        const source = ringkasanAttendanceData || allAttendance || [];
+        for (const rec of source) {
+            const uid = Number(rec.userId);
+            const d = new Date(rec.date);
+            if (isNaN(d.getTime())) continue;
+            const dow = d.getDay();
+            if (dow === 0 || dow === 6) continue;
+            const s = rec.shift?.trim();
+            if (!s || s === "-") continue;
+            if (!infoMap.has(uid)) {
+                infoMap.set(uid, { weekdayShifts: new Set<string>(), primaryWeekdayShift: s });
+                countByUser.set(uid, new Map<string, number>());
+            }
+            infoMap.get(uid)!.weekdayShifts.add(s);
+            const cMap = countByUser.get(uid)!;
+            cMap.set(s, (cMap.get(s) || 0) + 1);
+        }
+        infoMap.forEach((entry, uid) => {
+            const cMap = countByUser.get(uid);
+            if (cMap) {
+                let best = entry.primaryWeekdayShift;
+                let bestCnt = 0;
+                cMap.forEach((cnt, sName) => {
+                    if (cnt > bestCnt) {
+                        bestCnt = cnt;
+                        best = sName;
+                    }
+                });
+                entry.primaryWeekdayShift = best;
+            }
+        });
+        return infoMap;
+    }, [allAttendance, ringkasanAttendanceData]);
+
+    const getResolvedShiftForRow = (row: any): string => {
+        const uid = Number(row.userId);
+        const empUser = users?.find(u => Number(u.id) === uid);
+        const info = userWeekdayShiftInfo.get(uid);
+        const d = new Date(row.date);
+        const dow = isNaN(d.getTime()) ? -1 : d.getDay();
+        const isWeekend = dow === 0 || dow === 6;
+        const isOvertime = isWeekend || /lembur|\bspl\b/i.test(row.notes || "");
+        return resolveEffectiveDayShift({
+            rawShift: row.shift,
+            userShift: empUser?.shift,
+            weekdayShifts: info?.weekdayShifts,
+            primaryWeekdayShift: info?.primaryWeekdayShift,
+            isWeekend,
+            isOvertime,
+        });
+    };
 
     const totalPages = Math.ceil(processedData.length / itemsPerPage) || 1;
     const startIndex = (currentPage - 1) * itemsPerPage;
@@ -4526,11 +4581,14 @@ const compressBlobToThumbnailBase64 = (blob: Blob, maxW = 160, maxH = 140, quali
                                                     {isSameDayAndUser ? "" : (
                                                         <div className="flex flex-col">
                                                             <span className="font-bold text-gray-900">{getUserName(row.userId)}</span>
-                                                            {row.shift && row.shift.toLowerCase().trim() !== '-' && row.shift.toLowerCase().trim() !== 'management' ? (
-                                                                <span className="text-[10px] font-bold text-primary uppercase tracking-tight">{row.shift}</span>
-                                                            ) : (
-                                                                <span className="text-[10px] italic text-gray-400 font-medium uppercase tracking-tight">Belum Tercatat</span>
-                                                            )}
+                                                            {(() => {
+                                                                const resolvedShift = getResolvedShiftForRow(row);
+                                                                return resolvedShift && resolvedShift.toLowerCase().trim() !== '-' && resolvedShift.toLowerCase().trim() !== 'management' ? (
+                                                                    <span className="text-[10px] font-bold text-primary uppercase tracking-tight">{resolvedShift}</span>
+                                                                ) : (
+                                                                    <span className="text-[10px] italic text-gray-400 font-medium uppercase tracking-tight">Belum Tercatat</span>
+                                                                );
+                                                            })()}
                                                             <span className="text-[10px] text-gray-400 font-medium">NIK: {users?.find(u => u.id === row.userId)?.nik || users?.find(u => u.id === row.userId)?.username}</span>
                                                         </div>
                                                     )}
@@ -5328,7 +5386,10 @@ const compressBlobToThumbnailBase64 = (blob: Blob, maxW = 160, maxH = 140, quali
                                                                         {safeFormatDate(r.date, "EEEE, d MMM yyyy", { locale: id })}
                                                                     </td>
                                                                     <td className="px-4 py-3 font-semibold text-primary">
-                                                                        {r.shift && r.shift !== '-' ? r.shift : "Reguler"}
+                                                                        {(() => {
+                                                                            const resolved = getResolvedShiftForRow(r);
+                                                                            return resolved && resolved !== '-' ? resolved : "Reguler";
+                                                                        })()}
                                                                     </td>
                                                                     <td className="px-4 py-3 text-center font-mono font-bold text-emerald-600">
                                                                         {r.checkIn ? safeFormatDate(r.checkIn, "HH:mm") : "-"}

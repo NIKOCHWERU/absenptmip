@@ -172,6 +172,7 @@ function ShiftModal({
     shifts,
     isLoading,
     userShift,
+    isWeekend,
     onSelect,
     onClose
 }: {
@@ -179,6 +180,7 @@ function ShiftModal({
     shifts: any[],
     isLoading?: boolean,
     userShift?: string | null,
+    isWeekend?: boolean,
     onSelect: (shiftId: number, name: string) => void,
     onClose: () => void
 }) {
@@ -204,6 +206,22 @@ function ShiftModal({
                         </div>
                     ) : (
                         <>
+                            {isWeekend && (
+                                <Button
+                                    key="weekend-overtime"
+                                    variant="default"
+                                    className="h-16 justify-between px-6 text-base bg-orange-600 hover:bg-orange-700 text-white transition-all group mb-1 shadow-md shadow-orange-200"
+                                    onClick={() => onSelect(-98, userShift && userShift !== '-' ? userShift : 'Lembur (Weekend)')}
+                                >
+                                    <div className="flex flex-col items-start text-left">
+                                        <span className="font-bold">Lembur / Akhir Pekan</span>
+                                        <span className="text-[11px] opacity-90">{userShift && userShift !== '-' ? userShift : 'Sabtu / Minggu'}</span>
+                                    </div>
+                                    <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center group-hover:bg-white/30 transition-colors">
+                                        <Check className="w-4 h-4 text-white" />
+                                    </div>
+                                </Button>
+                            )}
                             {false && userShift && (
                                 <Button
                                     key="previous"
@@ -1077,9 +1095,36 @@ export default function EmployeeDashboard() {
         });
     };
 
+    const isWeekendWorkday = () => {
+        const effective = new Date();
+        if (effective.getHours() * 60 + effective.getMinutes() < 210) {
+            effective.setDate(effective.getDate() - 1);
+        }
+        const dow = effective.getDay();
+        return dow === 0 || dow === 6;
+    };
+
     const startAttendanceFlow = async (actionFn: (data: any) => Promise<any>, successTitle: string, isClockIn = false) => {
         const shiftEnabled = config?.features?.shift !== false;
         const useDefaultShift = !hasDBShifts || !shiftEnabled;
+        const weekendNow = isWeekendWorkday();
+        const assignedShift = user?.shift && user.shift.trim() !== '' && user.shift.trim() !== '-' ? user.shift.trim() : null;
+
+        if (isClockIn && sessionCount === 0 && weekendNow && assignedShift && !useDefaultShift) {
+            const matched = shiftList?.find(s => s.name?.toLowerCase().trim() === assignedShift.toLowerCase());
+            const chosenId = matched ? matched.id : -98;
+            const chosenName = matched ? matched.name : assignedShift;
+            setSelectedShiftId(chosenId);
+            const wrappedClockIn = async (data: any) => actionFn({ ...data, shiftId: chosenId, shift: chosenName });
+            setActiveAction({ fn: wrappedClockIn, successTitle, type: 'attendance' });
+            if (pendingForgottenData?.pendingCheckout) {
+                setPendingShiftAfterForgotten({ isLate: false, expectedTime: matched?.checkInTime || "08:00" });
+                setIsForgottenCheckoutModalOpen(true);
+                return;
+            }
+            setIsCameraOpen(true);
+            return;
+        }
 
         if (isClockIn && sessionCount === 0 && !useDefaultShift) {
             setActiveAction({ fn: actionFn, successTitle, type: 'attendance' });
@@ -1144,7 +1189,7 @@ export default function EmployeeDashboard() {
         let diff = timeInMinutes - thresholdMinutes;
         if (diff > 12 * 60) diff -= 24 * 60;
         else if (diff < -12 * 60) diff += 24 * 60;
-        const isLate = diff > 0;
+        const isLate = isWeekendWorkday() ? false : diff > 0;
 
         const wrappedClockIn = async (data: any) => {
             return clockIn({ ...data, shiftId, shift: shiftName });
@@ -1291,6 +1336,12 @@ export default function EmployeeDashboard() {
 
     // Clock Out Logic for Early Leave Check
     const handleClockOutClick = () => {
+        const attDateStr = today?.date ? String(today.date).split("T")[0] : "";
+        const attDow = attDateStr ? new Date(`${attDateStr}T12:00:00`).getDay() : -1;
+        if (isWeekendWorkday() || attDow === 0 || attDow === 6) {
+            startAttendanceFlow(clockOut, "Hati-hati di jalan");
+            return;
+        }
         // Logic: if current time < shift end time, warn user
         // We need to know shift end time. 
         // User prompt says: "jika tenaga kerja pulang sebelum jam nya beri peringatan... dan beri pilihan IZIN"
@@ -1612,6 +1663,7 @@ export default function EmployeeDashboard() {
                 shifts={shiftList || []}
                 isLoading={isShiftsLoading}
                 userShift={user?.shift}
+                isWeekend={isWeekendWorkday()}
                 onSelect={handleShiftSelect}
                 onClose={() => setIsShiftModalOpen(false)}
             />
