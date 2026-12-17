@@ -13,6 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { toTitleCase, resolveFileUrl, getActiveSortedEmployees } from "@/lib/utils";
+import { normalizeOvertimeDuration, mergeWeekendAttendanceIntoOvertimes } from "@/lib/attendance";
 import { TimePicker24h } from "@/components/TimePicker24h";
 
 export default function AdminOvertimeHistoryPage() {
@@ -63,15 +64,17 @@ export default function AdminOvertimeHistoryPage() {
                 rangeStr = `${format(start, "d MMMM yyyy", { locale: id })} (${format(start, "HH:mm")} - ${format(end, "HH:mm")} WIB)`;
             }
 
-            const otMins = Math.round((end.getTime() - start.getTime()) / 60000);
-            const grossHrs = Math.floor(otMins / 60);
-            const day = start.getDay();
-            const isWeekend = day === 0 || day === 6;
+            const netHrs = normalizeOvertimeDuration(startTime, endTime, isWeekend, customBreakHours);
             const effectiveBreak = (customBreakHours !== undefined && customBreakHours !== null)
                 ? Math.max(0, Number(customBreakHours))
-                : ((isWeekend && grossHrs >= 5) ? 1 : 0);
-            const netHrs = Math.max(0, grossHrs - effectiveBreak);
-            durationStr = effectiveBreak > 0 ? `${netHrs} Jam (${grossHrs}j - ${effectiveBreak}j Ist)` : `${netHrs} Jam`;
+                : ((isWeekend && netHrs + 1 >= 5 && Math.floor(Math.round((end.getTime() - start.getTime()) / 60000) / 60) >= 5) ? 1 : 0);
+            if (netHrs > 0 || effectiveBreak > 0) {
+                durationStr = effectiveBreak > 0 ? `${netHrs} Jam (${netHrs + effectiveBreak}j - ${effectiveBreak}j Ist)` : `${netHrs} Jam`;
+            } else {
+                const otMins = Math.round((end.getTime() - start.getTime()) / 60000);
+                const grossHrs = Math.floor(otMins / 60);
+                durationStr = `${grossHrs} Jam`;
+            }
         } else {
             rangeStr = `${format(start, "d MMMM yyyy HH:mm", { locale: id })} WIB`;
             durationStr = "Berlangsung";
@@ -92,9 +95,16 @@ export default function AdminOvertimeHistoryPage() {
         queryKey: ["/api/admin/overtimes"],
     });
 
+    const { data: attendanceList } = useQuery<any[]>({
+        queryKey: ["/api/admin/attendance"],
+    });
+
     const deleteMutation = useMutation({
-        mutationFn: async (id: number) => {
-            const res = await fetch(`/api/admin/overtimes/${id}`, {
+        mutationFn: async (target: { id: any; attendanceId?: number; isWeekendAttendance?: boolean }) => {
+            const url = target.isWeekendAttendance
+                ? `/api/admin/attendance/${target.attendanceId}`
+                : `/api/admin/overtimes/${target.id}`;
+            const res = await fetch(url, {
                 method: 'DELETE',
             });
             if (!res.ok) throw new Error("Gagal menghapus data lembur");
@@ -102,9 +112,10 @@ export default function AdminOvertimeHistoryPage() {
         },
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ["/api/admin/overtimes"] });
+            queryClient.invalidateQueries({ queryKey: ["/api/admin/attendance"] });
             toast({
                 title: "Berhasil",
-                description: "Data penugasan lembur telah dihapus.",
+                description: "Data lembur berhasil dihapus.",
             });
         },
         onError: (err: any) => {
@@ -116,9 +127,12 @@ export default function AdminOvertimeHistoryPage() {
         }
     });
 
-    const handleDeleteOvertime = (id: number) => {
-        if (confirm("Apakah Anda yakin ingin menghapus permohonan/penugasan lembur ini?")) {
-            deleteMutation.mutate(id);
+    const handleDeleteOvertime = (req: any) => {
+        const msg = req.isWeekendAttendance
+            ? "Apakah Anda yakin ingin menghapus catatan absensi lembur akhir pekan ini?"
+            : "Apakah Anda yakin ingin menghapus permohonan/penugasan lembur ini?";
+        if (confirm(msg)) {
+            deleteMutation.mutate(req);
         }
     };
 
@@ -134,6 +148,26 @@ export default function AdminOvertimeHistoryPage() {
                     tempEnd.setDate(tempEnd.getDate() + 1);
                 }
                 endIso = tempEnd.toISOString();
+            }
+
+            if (editItem.isWeekendAttendance) {
+                const res = await fetch(`/api/admin/overtimes/manual`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        attendanceId: editItem.attendanceId,
+                        userId: editUserId ? Number(editUserId) : editItem.userId,
+                        date: editDate,
+                        startTime: new Date(startIso).toISOString(),
+                        endTime: endIso,
+                        description: editTask,
+                        finalDescription: editFinalTask,
+                        status: editStatus,
+                        employeeApproval: editApproval,
+                    })
+                });
+                if (!res.ok) throw new Error("Gagal menyimpan data lembur");
+                return res.json();
             }
 
             const res = await fetch(`/api/admin/overtimes/${editItem.id}`, {
@@ -154,6 +188,7 @@ export default function AdminOvertimeHistoryPage() {
         },
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ["/api/admin/overtimes"] });
+            queryClient.invalidateQueries({ queryKey: ["/api/admin/attendance"] });
             setEditItem(null);
             toast({ title: "Tersimpan", description: "Perubahan data lembur berhasil disimpan." });
         },
@@ -217,17 +252,10 @@ export default function AdminOvertimeHistoryPage() {
     const calculateOtHours = (startTime: any, endTime: any, customBreakHours?: number | null) => {
         if (!startTime || !endTime) return 0;
         const s = new Date(startTime);
-        const e = new Date(endTime);
-        if (isNaN(s.getTime()) || isNaN(e.getTime())) return 0;
-        const diffMins = Math.round((e.getTime() - s.getTime()) / 60000);
-        if (diffMins <= 0) return 0;
+        if (isNaN(s.getTime())) return 0;
         const day = s.getDay();
         const isWeekend = day === 0 || day === 6;
-        const grossHours = Math.floor(diffMins / 60);
-        const effectiveBreak = (customBreakHours !== undefined && customBreakHours !== null)
-            ? Math.max(0, Number(customBreakHours))
-            : ((isWeekend && grossHours >= 5) ? 1 : 0);
-        return Math.max(0, grossHours - effectiveBreak);
+        return normalizeOvertimeDuration(startTime, endTime, isWeekend, customBreakHours);
     };
 
     const getUserName = (userIdOrName: any) => {
@@ -494,7 +522,13 @@ export default function AdminOvertimeHistoryPage() {
     const employeeUsers = getActiveSortedEmployees(users, allResignations);
     const displayEmployeeUsers = employeeUsers;
 
-    const filteredRequests = (requests || []).filter(req => {
+    const mergedRequests = mergeWeekendAttendanceIntoOvertimes({
+        overtimes: requests,
+        attendance: attendanceList,
+        users,
+    });
+
+    const filteredRequests = mergedRequests.filter(req => {
         // 1. Filter Karyawan
         if (selectedEmployeeId !== "all") {
             const targetUid = req.userId || (req.attendance ? req.attendance.userId : undefined);
@@ -770,7 +804,9 @@ export default function AdminOvertimeHistoryPage() {
                                                         {/* Column 2: Periode Lembur */}
                                                         <td className="px-6 py-4 text-gray-500 font-medium">
                                                             <div className="font-bold text-gray-900 max-w-[200px] leading-snug">{rangeStr}</div>
-                                                            <div className="text-[10px] text-orange-600 font-mono font-semibold mt-0.5">📄 {req.splNumber || "SPL Resmi"}</div>
+                                                            <div className={`text-[10px] font-mono font-semibold mt-0.5 ${req.isWeekendAttendance ? 'text-amber-700' : 'text-orange-600'}`}>
+                                                                {req.isWeekendAttendance ? "🗓️ Absensi / Import Weekend" : `📄 ${req.splNumber || "SPL Resmi"}`}
+                                                            </div>
                                                         </td>
 
                                                         {/* Column 3: Durasi */}
@@ -825,7 +861,7 @@ export default function AdminOvertimeHistoryPage() {
                                                                     variant="outline"
                                                                     size="sm"
                                                                     className="rounded-lg text-red-600 border-red-100 hover:bg-red-50 h-8 w-8 p-0"
-                                                                    onClick={() => handleDeleteOvertime(req.id)}
+                                                                    onClick={() => handleDeleteOvertime(req)}
                                                                     disabled={deleteMutation.isPending}
                                                                     title="Hapus Penugasan Lembur"
                                                                 >

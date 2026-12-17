@@ -10,7 +10,7 @@ import { ChevronLeft, ChevronRight, FileDown, ArrowLeft, Search, ArrowUpDown, Me
 import { useLocation } from "wouter";
 import { Input } from "@/components/ui/input";
 import { differenceInMinutes } from "date-fns";
-import { calculateDailyTotal, calculateDuration, formatDuration, calculateDurationSeconds, formatDurationFull, resolveEffectiveDayShift } from "@/lib/attendance";
+import { calculateDailyTotal, calculateDuration, formatDuration, calculateDurationSeconds, formatDurationFull, resolveEffectiveDayShift, calculateWeekendOvertimeHours, normalizeOvertimeDuration } from "@/lib/attendance";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { Label } from "@/components/ui/label";
@@ -353,77 +353,6 @@ export default function RecapPage() {
         if (!totalMins || totalMins <= 0) return "0 Jam";
         const h = Math.floor(totalMins / 60);
         return `${h} Jam`;
-    };
-
-    // Helper untuk menyesuaikan perhitungan lembur:
-    // 1. Khusus hari Sabtu dan Minggu (weekend): KUNCI hitungan jam 08:00 - 17:00 dikurang istirahat 1 jam (= 8 Jam). Sistem absensi tidak diubah, hanya rekap yang dikunci.
-    // 2. Hari kerja biasa: Sesuaikan jam penugasan bulat
-    const calculateWeekendOvertimeHours = (checkInVal: any, checkOutVal: any, customBreakHours?: number | null): number => {
-        if (!checkInVal || !checkOutVal) return 0;
-        const cin = new Date(checkInVal);
-        const cout = new Date(checkOutVal);
-        if (isNaN(cin.getTime()) || isNaN(cout.getTime()) || cout <= cin) return 0;
-
-        const isSameDay = cin.getFullYear() === cout.getFullYear() &&
-            cin.getMonth() === cout.getMonth() &&
-            cin.getDate() === cout.getDate();
-
-        const inHour = cin.getHours() + cin.getMinutes() / 60;
-        const outHour = cout.getHours() + cout.getMinutes() / 60;
-
-        let grossHours = 0;
-        if (isSameDay && outHour <= 17.5) {
-            // Kunci jam 8 - 17 standar seperti awal
-            const effIn = inHour <= 8.25 ? 8 : inHour;
-            const effOut = outHour >= 16.75 ? 17 : Math.min(17, outHour);
-            grossHours = Math.min(9, Math.max(0, Math.floor(effOut - effIn)));
-        } else {
-            // Lembur weekend lintas tengah malam atau melewati 17:30 (misal 08:00 s/d 03:00 besoknya)
-            const sTime = new Date(cin);
-            if (inHour <= 8.25) sTime.setHours(8, 0, 0, 0);
-            else if (sTime.getMinutes() >= 35) sTime.setHours(sTime.getHours() + 1, 0, 0, 0);
-            else if (sTime.getMinutes() <= 15) sTime.setMinutes(0, 0, 0);
-
-            const eTime = new Date(cout);
-            if (eTime.getMinutes() <= 20) eTime.setMinutes(0, 0, 0);
-            else if (eTime.getMinutes() >= 45) eTime.setHours(eTime.getHours() + 1, 0, 0, 0);
-
-            let diffMins = Math.round((eTime.getTime() - sTime.getTime()) / 60000);
-            if (diffMins <= 0) diffMins = Math.round((cout.getTime() - cin.getTime()) / 60000);
-            grossHours = Math.max(0, Math.floor(diffMins / 60));
-        }
-
-        if (customBreakHours !== undefined && customBreakHours !== null) {
-            return Math.max(0, grossHours - Math.max(0, Number(customBreakHours)));
-        }
-        if (grossHours >= 5) {
-            return Math.max(0, grossHours - 1);
-        }
-        return grossHours;
-    };
-
-    const normalizeOvertimeDuration = (
-        startTimeVal: any,
-        endTimeVal: any,
-        isWeekend: boolean,
-        customBreakHours?: number | null
-    ): number => {
-        if (!startTimeVal || !endTimeVal) return 0;
-        const start = new Date(startTimeVal);
-        const end = new Date(endTimeVal);
-        if (isNaN(start.getTime()) || isNaN(end.getTime()) || end <= start) return 0;
-
-        // Aturan Khusus Lembur Sabtu & Minggu (Weekend):
-        if (isWeekend) {
-            return calculateWeekendOvertimeHours(start, end, customBreakHours);
-        }
-
-        const diffMins = Math.round((end.getTime() - start.getTime()) / 60000);
-        const grossHours = Math.max(0, Math.floor(diffMins / 60));
-        if (customBreakHours !== undefined && customBreakHours !== null) {
-            return Math.max(0, grossHours - Math.max(0, Number(customBreakHours)));
-        }
-        return grossHours;
     };
 
     const [searchRingkasan, setSearchRingkasan] = useState("");
