@@ -1951,6 +1951,7 @@ export default function RecapPage() {
                 ? ` - ${(targetEmployees[0].fullName || '').replace(/\s+/g, ' ')}`
                 : (targetEmployees.length < activeEmployees.length ? ` - ${targetEmployees.length}_KARYAWAN` : "");
             const baseFileName = `REKAP LENGKAP ABSENSI DAN BUKTI LEMBUR ${singkatanPt} - ${periodStr}${empSuffix}`;
+            const themeColor = config?.hexPrimary || "#ea580c";
 
             setExportProgress(mode === 'pdf' ? "Menyusun berkas PDF lengkap..." : "Menyusun berkas HTML...");
             const html = buildRecapReportHtml({
@@ -1966,7 +1967,9 @@ export default function RecapPage() {
                 endDate: eDate,
                 imageCache,
                 isPdf: mode === 'pdf',
-                pageSplitMode: "combine"
+                pageSplitMode: "combine",
+                summaryRows: filteredDisplayRingkasanData,
+                themeColor
             });
 
             if (mode === 'html') {
@@ -2145,7 +2148,9 @@ export default function RecapPage() {
         endDate,
         imageCache = {},
         isPdf = false,
-        pageSplitMode = "split"
+        pageSplitMode = "split",
+        summaryRows,
+        themeColor = "#ea580c"
     }: {
         docTitle: string;
         periodStr: string;
@@ -2160,6 +2165,8 @@ export default function RecapPage() {
         imageCache?: Record<string, string>;
         isPdf?: boolean;
         pageSplitMode?: "split" | "combine";
+        summaryRows?: any[];
+        themeColor?: string;
     }) => {
         const escapeHTML = (value: any): string => {
             if (value === null || value === undefined) return "";
@@ -2240,11 +2247,81 @@ export default function RecapPage() {
             curr.setDate(curr.getDate() + 1);
         }
 
+        const summaryByUserId = new Map<number, any>();
+        if (summaryRows && summaryRows.length > 0) {
+            summaryRows.forEach((sr: any) => {
+                summaryByUserId.set(Number(sr.userId), sr);
+            });
+        }
+
         const uniqueUserIds = Array.from(new Set(processedData.map(r => r.userId)));
-        const employeeList = uniqueUserIds
-            .map(uid => usersList?.find(u => u.id === uid))
-            .filter(Boolean)
-            .sort((a, b) => (a.fullName || '').localeCompare(b.fullName || '', 'id'));
+        const employeeList = (summaryRows && summaryRows.length > 0)
+            ? summaryRows
+                .map((sr: any) => usersList?.find(u => Number(u.id) === Number(sr.userId)))
+                .filter(Boolean)
+            : uniqueUserIds
+                .map(uid => usersList?.find(u => u.id === uid))
+                .filter(Boolean)
+                .sort((a, b) => (a.fullName || '').localeCompare(b.fullName || '', 'id'));
+
+        let summarySectionHtml = "";
+        if (summaryRows && summaryRows.length > 0) {
+            const totalSummaryLemburHours = summaryRows.reduce((acc: number, r: any) => acc + (Number(r.totalLemburHours) || 0), 0);
+            const summaryBodyRows = summaryRows.map((row: any, idx: number) => `
+                <tr>
+                    <td style="text-align:center;font-weight:700;color:#475569;">${idx + 1}</td>
+                    <td style="text-align:left;font-weight:700;color:#0f172a;text-transform:uppercase;">${escapeHTML(row.nama)}</td>
+                    <td style="text-align:center;font-weight:600;color:#475569;text-transform:uppercase;">${escapeHTML(row.dept)}</td>
+                    <td style="text-align:center;font-weight:800;color:#0f172a;background:rgba(234,88,12,0.05);">${escapeHTML(row.totalHadirStr)}</td>
+                    <td style="text-align:center;font-weight:800;color:#c2410c;background:#fff7ed;">${escapeHTML(row.totalLemburStr)}</td>
+                </tr>
+            `).join("");
+
+            summarySectionHtml = `
+                <section class="report summary-section">
+                    <div class="letterhead">
+                        ${logoDataUrl ? `<img src="${logoDataUrl}" class="logo-img" alt="Logo" />` : ''}
+                        <div class="company-block">
+                            <h1>${escapeHTML(namaPt)}</h1>
+                            ${alamatPt ? `<p class="alamat">${escapeHTML(alamatPt)}</p>` : `<p class="alamat">Sistem Manajemen Kehadiran Digital</p>`}
+                        </div>
+                    </div>
+                    <hr class="hr-thick" />
+                    <hr class="hr-thin" />
+
+                    <header class="header">
+                        <div class="header-left">
+                            <div class="company">${escapeHTML(singkatanPt)}</div>
+                            <h1 class="title">REKAP RINGKASAN KEHADIRAN &amp; LEMBUR TENAGA KERJA</h1>
+                            <p class="period">Periode ${escapeHTML(periodStr)} (${summaryRows.length} Karyawan)</p>
+                        </div>
+                        <div class="header-right">
+                            <div class="report-number">Gabungan Ringkasan + Rincian Harian &amp; Bukti</div>
+                        </div>
+                    </header>
+
+                    <table class="recap-summary-table">
+                        <thead>
+                            <tr>
+                                <th style="width: 6%;">NO</th>
+                                <th style="width: 34%;">NAMA</th>
+                                <th style="width: 24%;">DEPT</th>
+                                <th style="width: 18%;">TOTAL HADIR HARI KERJA</th>
+                                <th style="width: 18%;">TOTAL LEMBUR (JAM)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${summaryBodyRows}
+                            <tr class="summary-total-row">
+                                <td colspan="3" style="text-align:right;font-weight:800;text-transform:uppercase;">Total Keseluruhan (${summaryRows.length} Karyawan)</td>
+                                <td style="text-align:center;font-weight:700;color:#475569;">Senin–Jumat Reguler</td>
+                                <td style="text-align:center;font-weight:900;color:#c2410c;">${totalSummaryLemburHours} Jam</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </section>
+            `;
+        }
 
         let reportsHtml = "";
 
@@ -2259,59 +2336,94 @@ export default function RecapPage() {
             employeeList.forEach((emp, empIdx) => {
                 const empName = (emp.fullName || '').toUpperCase();
                 const empNik = emp.nik || emp.username || '';
-                let jumlahHadir = 0;
+                const summaryRow = summaryByUserId.get(Number(emp.id));
+                const weekdayPresentDates = new Set<string>();
                 let jumlahTelat = 0;
                 let jumlahTidakAbsen = 0;
                 let jumlahSakit = 0;
                 let jumlahIzin = 0;
                 let totalMinsEmp = 0;
-                let totalOtMinsEmp = 0;
+                let totalOtHoursCalc = 0;
+                const otDatesWithDuration = new Map<string, number>();
 
                 let isiBaris = "";
 
                 allDates.forEach((dateObj) => {
                     const dateIso = formatISO(dateObj);
+                    const dow = dateObj.getDay();
+                    const isWeekend = dow === 0 || dow === 6;
+
                     const dayRecords = processedData.filter(
-                        r => r.userId === emp.id && format(new Date(r.date), "yyyy-MM-dd") === dateIso
+                        r => Number(r.userId) === Number(emp.id) && safeFormatDate(r.date, "yyyy-MM-dd") === dateIso
                     );
 
                     const empOvertimes = (allOvertimes || []).filter(ot => {
-                        if (!ot || ot.status === 'cancelled') return false;
+                        if (!ot || ot.employeeApproval === 'rejected' || ot.status === 'cancelled') return false;
                         const targetUserId = ot.userId || (ot.attendance ? ot.attendance.userId : undefined);
                         if (Number(targetUserId) !== Number(emp.id)) return false;
                         const otDateStr = ot.date ? safeFormatDate(ot.date, "yyyy-MM-dd") : (ot.startTime ? safeFormatDate(ot.startTime, "yyyy-MM-dd") : "");
                         return otDateStr === dateIso;
                     });
 
-                    // Accumulate total overtime minutes for summary
+                    let daySplHours = 0;
                     empOvertimes.forEach(ot => {
                         if (ot.startTime && ot.endTime) {
-                            const mins = Math.round((new Date(ot.endTime).getTime() - new Date(ot.startTime).getTime()) / 60000);
-                            if (mins > 0) {
-                                totalOtMinsEmp += mins;
+                            const otDateObj = ot.date ? new Date(ot.date) : new Date(ot.startTime);
+                            const isWeekendOt = otDateObj.getDay() === 0 || otDateObj.getDay() === 6;
+                            const hrs = normalizeOvertimeDuration(ot.startTime, ot.endTime, isWeekendOt, ot.breakHours);
+                            if (hrs > 0) {
+                                daySplHours += hrs;
+                                otDatesWithDuration.set(dateIso, (otDatesWithDuration.get(dateIso) || 0) + hrs);
                             }
                         }
                     });
+                    totalOtHoursCalc += daySplHours;
+
+                    let weekendAttOtHours = 0;
+                    if (isWeekend && dayRecords.length > 0) {
+                        const cin = dayRecords.find(r => r.checkIn)?.checkIn;
+                        const cout = [...dayRecords].reverse().find(r => r.checkOut)?.checkOut;
+                        const netWeekendHrs = calculateWeekendOvertimeHours(cin, cout);
+                        const existingSplHrs = otDatesWithDuration.get(dateIso) || 0;
+                        if (existingSplHrs === 0 && netWeekendHrs > 0) {
+                            weekendAttOtHours = netWeekendHrs;
+                            totalOtHoursCalc += netWeekendHrs;
+                        } else if (netWeekendHrs > existingSplHrs) {
+                            weekendAttOtHours = netWeekendHrs - existingSplHrs;
+                            totalOtHoursCalc += weekendAttOtHours;
+                        }
+                    }
 
                     let overtimeTextHtml = "";
                     if (empOvertimes.length > 0) {
                         overtimeTextHtml = empOvertimes.map(ot => {
                             const startStr = formatTimeDot(ot.startTime);
                             const endStr = ot.endTime ? formatTimeDot(ot.endTime) : (ot.status === 'ongoing' ? 'Berlangsung' : '-');
+                            const otDateObj = ot.date ? new Date(ot.date) : (ot.startTime ? new Date(ot.startTime) : dateObj);
+                            const isWeekendOt = otDateObj.getDay() === 0 || otDateObj.getDay() === 6;
+                            const netOtHrs = (ot.startTime && ot.endTime)
+                                ? normalizeOvertimeDuration(ot.startTime, ot.endTime, isWeekendOt, ot.breakHours)
+                                : 0;
                             let durStr = "";
                             if (ot.startTime && ot.endTime) {
-                                const mins = Math.round((new Date(ot.endTime).getTime() - new Date(ot.startTime).getTime()) / 60000);
-                                if (mins > 0) {
-                                    const h = Math.floor(mins / 60);
-                                    const m = mins % 60;
-                                    durStr = h > 0 ? (m > 0 ? `${h} jam ${m} menit` : `${h} jam`) : `${m} menit`;
+                                if (netOtHrs > 0) {
+                                    durStr = `${netOtHrs} jam`;
+                                } else {
+                                    const mins = Math.round((new Date(ot.endTime).getTime() - new Date(ot.startTime).getTime()) / 60000);
+                                    if (mins > 0) {
+                                        const h = Math.floor(mins / 60);
+                                        const m = mins % 60;
+                                        durStr = h > 0 ? (m > 0 ? `${h} jam ${m} menit` : `${h} jam`) : `${m} menit`;
+                                    }
                                 }
                             }
                             const descStr = ot.description || ot.finalDescription || "";
-                            const statusLabel = ot.employeeApproval === 'approved' ? 'Disetujui' : (ot.employeeApproval === 'rejected' ? 'Izin' : 'Pending');
+                            const statusLabel = ot.status === 'completed'
+                                ? (ot.isAutoCompleted ? 'Selesai Otomatis' : 'Selesai & Disetujui')
+                                : (ot.employeeApproval === 'approved' ? 'Disetujui (Belum Selesai)' : 'Pending');
 
                             let block = `<div class="lembur-block">`;
-                            block += `<div class="lembur-title">Lembur: <strong>${escapeHTML(startStr)} sampai ${escapeHTML(endStr)}</strong> ${durStr ? `<span class="lembur-durasi">(${durStr})</span>` : ''}</div>`;
+                            block += `<div class="lembur-title">Lembur SPL: <strong>${escapeHTML(startStr)} sampai ${escapeHTML(endStr)}</strong> ${durStr ? `<span class="lembur-durasi">(${durStr})</span>` : ''}</div>`;
                             if (descStr) {
                                 block += `<div class="lembur-desc">Keterangan: ${escapeHTML(descStr)}</div>`;
                             }
@@ -2321,16 +2433,25 @@ export default function RecapPage() {
                         }).join("");
                     }
 
-                    const photoList: { url: string; label: string }[] = [];
-                    
-                    if (dayRecords.length > 0) {
-                        const rec = dayRecords[0];
-                        if (rec.checkInPhoto) photoList.push({ url: rec.checkInPhoto, label: "Absen Masuk" });
-                        if (rec.breakStartPhoto) photoList.push({ url: rec.breakStartPhoto, label: "Istirahat" });
-                        if (rec.breakEndPhoto) photoList.push({ url: rec.breakEndPhoto, label: "Selesai Ist" });
-                        if (rec.checkOutPhoto) photoList.push({ url: rec.checkOutPhoto, label: "Absen Pulang" });
-                        if ((rec as any).lateReasonPhoto) photoList.push({ url: (rec as any).lateReasonPhoto, label: "Bukti Telat" });
+                    if (isWeekend && weekendAttOtHours > 0) {
+                        const cin = dayRecords.find(r => r.checkIn)?.checkIn;
+                        const cout = [...dayRecords].reverse().find(r => r.checkOut)?.checkOut;
+                        overtimeTextHtml += `
+                            <div class="lembur-block">
+                                <div class="lembur-title">Lembur Akhir Pekan (${daySplHours > 0 ? 'Selisih Jam Aktual' : 'Tanpa SPL'}): <strong>${escapeHTML(formatTimeDot(cin))} sampai ${escapeHTML(formatTimeDot(cout))}</strong> <span class="lembur-durasi">(+${weekendAttOtHours} jam)</span></div>
+                            </div>
+                        `;
                     }
+
+                    const photoList: { url: string; label: string }[] = [];
+                    dayRecords.forEach((rec, sIdx) => {
+                        const sPrefix = dayRecords.length > 1 ? `S${sIdx + 1} ` : "";
+                        if (rec.checkInPhoto) photoList.push({ url: rec.checkInPhoto, label: `${sPrefix}Absen Masuk` });
+                        if (rec.breakStartPhoto) photoList.push({ url: rec.breakStartPhoto, label: `${sPrefix}Istirahat` });
+                        if (rec.breakEndPhoto) photoList.push({ url: rec.breakEndPhoto, label: `${sPrefix}Selesai Ist` });
+                        if (rec.checkOutPhoto) photoList.push({ url: rec.checkOutPhoto, label: `${sPrefix}Absen Pulang` });
+                        if ((rec as any).lateReasonPhoto) photoList.push({ url: (rec as any).lateReasonPhoto, label: `${sPrefix}Bukti Telat` });
+                    });
 
                     empOvertimes.forEach(ot => {
                         if (ot.initialProofUrl) photoList.push({ url: ot.initialProofUrl, label: "Awal Lembur" });
@@ -2360,12 +2481,12 @@ export default function RecapPage() {
                     }
 
                     if (dayRecords.length === 0) {
-                        jumlahTidakAbsen++;
+                        if (!isWeekend) jumlahTidakAbsen++;
                         isiBaris += `
                             <tr>
                                 <td class="date-column">${formatTanggalIndo(dateObj)}</td>
                                 <td>
-                                    <div class="tidak-absen">TIDAK ABSEN</div>
+                                    <div class="${isWeekend ? 'status-lain' : 'tidak-absen'}">${isWeekend ? 'AKHIR PEKAN / LIBUR' : 'TIDAK ABSEN'}</div>
                                     ${overtimeTextHtml}
                                 </td>
                                 <td>${photoCellHtml}</td>
@@ -2376,70 +2497,73 @@ export default function RecapPage() {
                         const statusNorm = normalisasiStatus(rec.status);
                         const kelas = classStatus(statusNorm);
 
-                        if (statusNorm === "HADIR" || statusNorm === "TELAT") jumlahHadir++;
-                        if (statusNorm === "TELAT") jumlahTelat++;
-                        if (statusNorm === "SAKIT") jumlahSakit++;
-                        if (statusNorm === "IZIN") jumlahIzin++;
-
-                        const masuk = formatTimeDot(rec.checkIn);
-                        const pulang = formatTimeDot(rec.checkOut);
-
-                        const istirahatStart = formatTimeDot(rec.breakStart);
-                        const istirahatEnd = formatTimeDot(rec.breakEnd);
-                        let istirahatText = "";
-                        if (istirahatStart !== "-" && istirahatEnd !== "-") {
-                            istirahatText = `<strong>${istirahatStart} sampai ${istirahatEnd}</strong>`;
-                        } else if (istirahatStart !== "-") {
-                            istirahatText = `<strong>${istirahatStart} sampai -</strong>`;
-                        }
+                        const hasPresent = dayRecords.some(r =>
+                            (r.checkIn || r.status === "present" || r.status === "late") &&
+                            !["sick", "permission", "cuti", "off", "absent"].includes(r.status || "")
+                        );
+                        if (!isWeekend && hasPresent) weekdayPresentDates.add(dateIso);
+                        if (!isWeekend && dayRecords.some(r => normalisasiStatus(r.status) === "TELAT")) jumlahTelat++;
+                        if (!isWeekend && statusNorm === "SAKIT") jumlahSakit++;
+                        if (!isWeekend && statusNorm === "IZIN") jumlahIzin++;
 
                         const { netWorkMins } = calculateDailyTotal(dayRecords);
-                        if (netWorkMins > 0) {
+                        if (!isWeekend && netWorkMins > 0) {
                             totalMinsEmp += netWorkMins;
                         }
                         const jamKerjaStr = netWorkMins > 0 ? formatJamKerjaIndo(netWorkMins) : "";
 
-                        const lateReasonStr = rec.lateReason || (rec as any).late_reason || "";
-                        const notesStr = rec.notes || "";
+                        const rDate = new Date(dateIso);
+                        const today = new Date();
+                        const isPastDay = new Date(rDate.getFullYear(), rDate.getMonth(), rDate.getDate()).getTime() < new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+                        const missingCheckoutLabel = isPastDay ? "Tdk Absen Pulang" : "Belum Absen Pulang";
+                        const missingCheckoutColor = isPastDay ? "#e11d48" : "#d97706";
+
+                        const resolvedShift = getResolvedShiftForRow(rec);
+                        const shiftBadgeHtml = resolvedShift && resolvedShift !== "-"
+                            ? ` <span style="font-size:5.8pt;color:#475569;font-weight:700;">• ${escapeHTML(resolvedShift)}</span>`
+                            : "";
 
                         let cellHtml = `
                             <td>
-                                <div class="${kelas}">${escapeHTML(statusNorm)}</div>
+                                <div class="${kelas}">${escapeHTML(isWeekend && hasPresent ? 'LEMBUR AKHIR PEKAN' : statusNorm)}${shiftBadgeHtml}</div>
                         `;
 
-                        if (masuk !== "-" || pulang !== "-") {
-                            const rDate = new Date(dateIso);
-                            const today = new Date();
-                            const isPastDay = new Date(rDate.getFullYear(), rDate.getMonth(), rDate.getDate()).getTime() < new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-                            const missingCheckoutLabel = isPastDay ? "Tdk Absen Pulang" : "Belum Absen Pulang";
-                            const missingCheckoutColor = isPastDay ? "#e11d48" : "#d97706";
-                            const pulangDisplay = pulang !== "-" ? pulang : (masuk !== "-" ? `<span style="color:${missingCheckoutColor};font-weight:bold;">${missingCheckoutLabel}</span>` : '-');
-                            cellHtml += `
-                                <div class="jam">Jam: <strong>${escapeHTML(masuk)} sampai </strong>${pulang !== "-" ? `<strong>${escapeHTML(pulang)}</strong>` : `<span style="color:${missingCheckoutColor};font-weight:bold;">${missingCheckoutLabel}</span>`}</div>
-                            `;
-                        }
+                        dayRecords.forEach((sRec, sIdx) => {
+                            const masuk = formatTimeDot(sRec.checkIn);
+                            const pulang = formatTimeDot(sRec.checkOut);
+                            const sessionPrefix = dayRecords.length > 1 ? `<span style="color:#dc2626;font-weight:800;">[Sesi ${sIdx + 1}]</span> ` : "";
 
-                        if (istirahatText) {
-                            cellHtml += `
-                                <div class="jam-istirahat">Istirahat: ${istirahatText}</div>
-                            `;
-                        }
+                            if (masuk !== "-" || pulang !== "-") {
+                                cellHtml += `
+                                    <div class="jam">${sessionPrefix}Jam: <strong>${escapeHTML(masuk)} sampai </strong>${pulang !== "-" ? `<strong>${escapeHTML(pulang)}</strong>` : `<span style="color:${missingCheckoutColor};font-weight:bold;">${missingCheckoutLabel}</span>`}</div>
+                                `;
+                            }
 
-                        if (jamKerjaStr) {
+                            const istirahatStart = formatTimeDot(sRec.breakStart);
+                            const istirahatEnd = formatTimeDot(sRec.breakEnd);
+                            if (istirahatStart !== "-" || istirahatEnd !== "-") {
+                                cellHtml += `
+                                    <div class="jam-istirahat">${sessionPrefix}Istirahat: <strong>${istirahatStart} sampai ${istirahatEnd}</strong></div>
+                                `;
+                            }
+
+                            const sLateReason = sRec.lateReason || (sRec as any).late_reason || "";
+                            if (sLateReason) {
+                                cellHtml += `
+                                    <div class="alasan-telat"><strong>Alasan Telat:</strong> ${escapeHTML(sLateReason)}</div>
+                                `;
+                            }
+
+                            if (sRec.notes) {
+                                cellHtml += `
+                                    <div class="keterangan">${sessionPrefix}${escapeHTML(sRec.notes)}</div>
+                                `;
+                            }
+                        });
+
+                        if (jamKerjaStr && !isWeekend) {
                             cellHtml += `
                                 <div class="jam-kerja">Jam kerja: <strong>${escapeHTML(jamKerjaStr)}</strong></div>
-                            `;
-                        }
-
-                        if (lateReasonStr) {
-                            cellHtml += `
-                                <div class="alasan-telat"><strong>Alasan Telat:</strong> ${escapeHTML(lateReasonStr)}</div>
-                            `;
-                        }
-
-                        if (notesStr) {
-                            cellHtml += `
-                                <div class="keterangan">${escapeHTML(notesStr)}</div>
                             `;
                         }
 
@@ -2459,12 +2583,13 @@ export default function RecapPage() {
                     }
                 });
 
+                const jumlahHadirDisplay = summaryRow ? summaryRow.totalHadirHariKerja : weekdayPresentDates.size;
                 const totalHours = Math.floor(totalMinsEmp / 60);
                 const totalMinsRem = totalMinsEmp % 60;
                 const totalJamKerjaStr = totalMinsEmp > 0 ? `${totalHours} jam ${totalMinsRem} menit` : "-";
 
-                const totalOtHours = Math.floor(totalOtMinsEmp / 60);
-                const totalJamLemburStr = totalOtHours > 0 ? `${totalOtHours} Jam` : "-";
+                const totalOtHoursDisplay = summaryRow ? summaryRow.totalLemburHours : totalOtHoursCalc;
+                const totalJamLemburStr = totalOtHoursDisplay > 0 ? `${totalOtHoursDisplay} Jam` : "0 Jam";
 
                 reportsHtml += `
                     <section class="report">
@@ -2493,15 +2618,15 @@ export default function RecapPage() {
 
                         <div class="summary">
                             <div class="summary-item">
-                                <span class="summary-label">Hadir</span>
-                                <span class="summary-value">${jumlahHadir} hari</span>
+                                <span class="summary-label">Hadir Kerja</span>
+                                <span class="summary-value">${jumlahHadirDisplay} hari</span>
                             </div>
                             <div class="summary-item">
                                 <span class="summary-label">Telat</span>
                                 <span class="summary-value">${jumlahTelat} hari</span>
                             </div>
                             <div class="summary-item">
-                                <span class="summary-label">Tidak Absen</span>
+                                <span class="summary-label">Tidak Absen (Kerja)</span>
                                 <span class="summary-value">${jumlahTidakAbsen} hari</span>
                             </div>
                             <div class="summary-item">
@@ -2526,8 +2651,8 @@ export default function RecapPage() {
                             <thead>
                                 <tr>
                                     <th style="width: 18%;">TANGGAL</th>
-                                    <th style="width: 44%;">KEHADIRAN & LEMBUR</th>
-                                    <th style="width: 38%;">BUKTI FOTO ( ABSEN & LEMBUR )</th>
+                                    <th style="width: 44%;">KEHADIRAN &amp; LEMBUR</th>
+                                    <th style="width: 38%;">BUKTI FOTO ( ABSEN &amp; LEMBUR )</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -2538,6 +2663,8 @@ export default function RecapPage() {
                 `;
             });
         }
+
+        reportsHtml = `${summarySectionHtml}${reportsHtml}`;
 
         return `<!DOCTYPE html>
 <html lang="id">
@@ -2566,6 +2693,19 @@ export default function RecapPage() {
             border-bottom: none;
             padding-bottom: ${isPdf ? "6px" : "10px"};
         }
+        .summary-section {
+            page-break-inside: auto !important;
+            break-inside: auto !important;
+            page-break-after: always !important;
+            break-after: page !important;
+        }
+        .recap-summary-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 7.5pt; margin-top: 4px; }
+        .recap-summary-table thead { display: table-header-group; }
+        .recap-summary-table th { background: ${themeColor}; color: #ffffff; font-weight: 800; text-transform: uppercase; padding: 6px 5px; border: 1px solid rgba(0,0,0,0.15); text-align: center; font-size: 7pt; }
+        .recap-summary-table td { border: 1px solid #cbd5e1; padding: 4.5px 6px; vertical-align: middle; font-size: 7pt; line-height: 1.25; }
+        .recap-summary-table tbody tr { page-break-inside: avoid !important; break-inside: avoid !important; }
+        .recap-summary-table tbody tr:nth-child(even) { background: #f8fafc; }
+        .recap-summary-table .summary-total-row td { background: #f1f5f9 !important; border-top: 2px solid #94a3b8; }
         .letterhead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; min-height: 36px; }
         .logo-img { height: 36px; max-width: 110px; object-fit: contain; flex-shrink: 0; }
         .company-block { text-align: right; flex-grow: 1; margin-left: 12px; }
@@ -2646,6 +2786,12 @@ export default function RecapPage() {
                 border-bottom: none !important; 
                 padding-bottom: 2mm !important; 
                 margin-bottom: 0 !important; 
+            }
+            .summary-section {
+                page-break-inside: auto !important;
+                break-inside: auto !important;
+                page-break-after: always !important;
+                break-after: page !important;
             }
             .attendance-table { page-break-inside: auto !important; break-inside: auto !important; }
             .attendance-table thead { display: table-header-group !important; }
