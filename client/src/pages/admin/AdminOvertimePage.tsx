@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { User } from "@shared/schema";
 import { TimePicker24h } from "@/components/TimePicker24h";
-import { formatLongDate } from "@/lib/utils";
+import { formatLongDate, getActiveSortedEmployees } from "@/lib/utils";
 
 // Helper: Calculate dynamic overtime range & duration
 function calculateOvertimeEstimatedDuration(dateStr: string, startTimeStr: string, endTimeStr: string) {
@@ -160,13 +160,14 @@ export default function AdminOvertimePage() {
 
   // Data Real Employees & Real Overtimes
   const { data: users } = useQuery<User[]>({ queryKey: ["/api/admin/users"] });
+  const { data: allResignations } = useQuery<any[]>({ queryKey: ["/api/admin/resignations"] });
   const { data: overtimesList, isLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/overtimes"],
     refetchInterval: 3000,
   });
 
-  // Filter Employees
-  const employeeUsers = users?.filter(u => u.role === "employee") || [];
+  // Filter Employees (exclude resigned & sort alphabetically)
+  const employeeUsers = getActiveSortedEmployees(users, allResignations);
 
   // Filter & Search State
   const [searchTerm, setSearchTerm] = useState("");

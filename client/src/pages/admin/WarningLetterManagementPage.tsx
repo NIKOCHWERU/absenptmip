@@ -36,6 +36,7 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { useLocation } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
+import { getActiveSortedEmployees } from "@/lib/utils";
 
 interface WarningLetterData {
     id: number;
@@ -94,10 +95,12 @@ export default function WarningLetterManagementPage() {
         queryKey: ["/api/admin/users"],
     });
 
-    // Filter active employees (excluding resigned ones)
-    const activeEmployees = employees.filter(
-        (emp) => emp.role === "employee" && emp.employmentStatus !== "Resign"
-    );
+    const { data: resignationsList = [] } = useQuery<any[]>({
+        queryKey: ["/api/admin/resignations"],
+    });
+
+    // Filter active employees (excluding resigned ones, sorted alphabetically)
+    const activeEmployees = getActiveSortedEmployees(employees, resignationsList);
 
     // Mutations
     const createLetter = useMutation({

@@ -39,6 +39,7 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { useLocation } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
+import { getActiveSortedEmployees } from "@/lib/utils";
 
 interface MutationData {
     id: number;
@@ -101,10 +102,12 @@ export default function MutationManagementPage() {
         queryKey: ["/api/admin/users"],
     });
 
-    // Filter active employees (excluding resigned ones)
-    const activeEmployees = employees.filter(
-        (emp) => emp.role === "employee" && emp.employmentStatus !== "Resign"
-    );
+    const { data: resignationsList = [] } = useQuery<any[]>({
+        queryKey: ["/api/admin/resignations"],
+    });
+
+    // Filter active employees (excluding resigned ones, sorted alphabetically)
+    const activeEmployees = getActiveSortedEmployees(employees, resignationsList);
 
     // Get selected employee's current branch/position
     const selectedEmployeeInfo = activeEmployees.find(e => e.id.toString() === formUserId);

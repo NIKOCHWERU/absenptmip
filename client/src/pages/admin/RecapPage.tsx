@@ -17,7 +17,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/hooks/use-auth";
 import { TimePicker24h } from "@/components/TimePicker24h";
-import { resolveFileUrl } from "@/lib/utils";
+import { resolveFileUrl, getActiveSortedEmployees, isEmployeeResigned, isNonAdminEmployee } from "@/lib/utils";
 import AttendanceDiligenceTab from "@/components/admin/AttendanceDiligenceTab";
 
 const loadHtml2Pdf = () => {
@@ -337,40 +337,16 @@ export default function RecapPage() {
         queryKey: ["/api/admin/resignations"],
     });
 
-    const isAdminUser = (u: any) => {
-        if (!u) return false;
-        if (u.isAdmin === true) return true;
-        const role = (u.role || '').toLowerCase();
-        if (role === 'admin' || role === 'superadmin') return true;
-        if ((u.username || '').toLowerCase() === 'admin') return true;
-        return false;
-    };
+    const isAdminUser = (u: any) => !isNonAdminEmployee(u);
 
-    const isResignedUser = (u: any) => {
-        if (!u) return false;
-        const empStatus = (u.employmentStatus || '').toLowerCase();
-        if (empStatus === 'resign') return true;
-        const st = (u.status || '').toLowerCase();
-        if (st === 'resign' || u.isResigned) return true;
-        if (allResignations && allResignations.some((r: any) => Number(r.userId) === Number(u.id) && (r.status === 'approved' || !r.status))) return true;
-        return false;
-    };
+    const isResignedUser = (u: any) => isEmployeeResigned(u, allResignations);
 
     const activeEmployeeList = useMemo(() => {
-        return (users || [])
-            .filter(u => !isAdminUser(u) && !isResignedUser(u))
-            .sort((a, b) => (a.fullName || '').localeCompare(b.fullName || '', 'id'));
+        return getActiveSortedEmployees(users, allResignations);
     }, [users, allResignations]);
 
     const allSelectableEmployees = useMemo(() => {
-        return (users || [])
-            .filter(u => !isAdminUser(u))
-            .sort((a, b) => {
-                const aRes = isResignedUser(a) ? 1 : 0;
-                const bRes = isResignedUser(b) ? 1 : 0;
-                if (aRes !== bRes) return aRes - bRes;
-                return (a.fullName || '').localeCompare(b.fullName || '', 'id');
-            });
+        return getActiveSortedEmployees(users, allResignations);
     }, [users, allResignations]);
 
     const formatLemburDisplay = (totalMins: number) => {
@@ -4531,16 +4507,12 @@ const compressBlobToThumbnailBase64 = (blob: Blob, maxW = 160, maxH = 140, quali
                                         <SelectValue placeholder="Pilih Karyawan" />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value="all" className="font-bold">👥 Semua Karyawan</SelectItem>
-                                        {(users || [])
-                                            .filter(u => !isAdminUser(u))
-                                            .sort((a, b) => (a.fullName || '').localeCompare(b.fullName || '', 'id'))
-                                            .map((emp) => (
-                                                <SelectItem key={emp.id} value={String(emp.id)}>
-                                                    {emp.fullName}{isResignedUser(emp) ? " [RESIGN]" : ""} ({emp.nik || emp.username || "-"})
-                                                </SelectItem>
-                                            ))
-                                        }
+                                        <SelectItem value="all" className="font-bold">👥 Semua Karyawan ({activeEmployeeList.length})</SelectItem>
+                                        {activeEmployeeList.map((emp) => (
+                                            <SelectItem key={emp.id} value={String(emp.id)}>
+                                                {emp.fullName} ({emp.nik || emp.username || "-"})
+                                            </SelectItem>
+                                        ))}
                                     </SelectContent>
                                 </Select>
                             </div>
@@ -5017,16 +4989,12 @@ const compressBlobToThumbnailBase64 = (blob: Blob, maxW = 160, maxH = 140, quali
                                             <SelectValue placeholder="Pilih Karyawan" />
                                         </SelectTrigger>
                                         <SelectContent>
-                                            <SelectItem value="all">Semua Karyawan</SelectItem>
-                                            {(users || [])
-                                                .filter(u => !isAdminUser(u))
-                                                .sort((a, b) => (a.fullName || '').localeCompare(b.fullName || '', 'id'))
-                                                .map((emp) => (
-                                                    <SelectItem key={emp.id} value={String(emp.id)}>
-                                                        {emp.fullName}{isResignedUser(emp) ? " [RESIGN]" : ""} ({emp.nik || emp.username || "-"})
-                                                    </SelectItem>
-                                                ))
-                                            }
+                                            <SelectItem value="all">Semua Karyawan ({activeEmployeeList.length})</SelectItem>
+                                            {activeEmployeeList.map((emp) => (
+                                                <SelectItem key={emp.id} value={String(emp.id)}>
+                                                    {emp.fullName} ({emp.nik || emp.username || "-"})
+                                                </SelectItem>
+                                            ))}
                                         </SelectContent>
                                     </Select>
                                 </div>
@@ -5943,7 +5911,7 @@ const compressBlobToThumbnailBase64 = (blob: Blob, maxW = 160, maxH = 140, quali
                     <div className="space-y-4 py-4">
                         <Select value={manualEntry.userId} onValueChange={(v) => setManualEntry(prev => ({ ...prev, userId: v }))} disabled={!!editingAttendance}>
                             <SelectTrigger className="rounded-xl"><SelectValue placeholder="Pilih tenaga kerja..." /></SelectTrigger>
-                            <SelectContent>{users?.filter(u => u.role === 'employee').map(u => (<SelectItem key={u.id} value={String(u.id)}>{u.fullName}</SelectItem>))}</SelectContent>
+                            <SelectContent>{activeEmployeeList.map(u => (<SelectItem key={u.id} value={String(u.id)}>{u.fullName}</SelectItem>))}</SelectContent>
                         </Select>
                         <div className="grid grid-cols-2 gap-4">
                             <div className="space-y-2"><Label>Tanggal</Label><Input type="date" value={manualEntry.date} onChange={(e) => setManualEntry(prev => ({ ...prev, date: e.target.value }))} disabled={!!editingAttendance} /></div>
@@ -6258,9 +6226,9 @@ const compressBlobToThumbnailBase64 = (blob: Blob, maxW = 160, maxH = 140, quali
                                     <SelectItem value="all" className="font-bold text-amber-800">
                                         👥 Semua Karyawan Aktif ({activeEmployeeList.length} Orang)
                                     </SelectItem>
-                                    {allSelectableEmployees.map((emp) => (
+                                    {activeEmployeeList.map((emp) => (
                                         <SelectItem key={emp.id} value={String(emp.id)}>
-                                            {emp.fullName}{isResignedUser(emp) ? " [RESIGN]" : ""} ({emp.nik || emp.username || "-"})
+                                            {emp.fullName} ({emp.nik || emp.username || "-"})
                                         </SelectItem>
                                     ))}
                                 </SelectContent>
@@ -6467,18 +6435,6 @@ const compressBlobToThumbnailBase64 = (blob: Blob, maxW = 160, maxH = 140, quali
                                     className="h-7 px-2.5 text-[11px] font-bold bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 cursor-pointer"
                                 >
                                     ✓ Semua Aktif
-                                </Button>
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => {
-                                        setSelectedEmployeeIds(allSelectableEmployees.map(u => String(u.id)));
-                                        setSelectedEmployeeId("all");
-                                    }}
-                                    className="h-7 px-2.5 text-[11px] font-bold bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100 cursor-pointer"
-                                >
-                                    + Termasuk Resign
                                 </Button>
                                 <Button
                                     type="button"

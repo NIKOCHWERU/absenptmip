@@ -316,3 +316,47 @@ export const resolveViewUrl = (value: string | null | undefined): string => {
   return `/uploads/${value}`;
 };
 
+export function isNonAdminEmployee(user: any): boolean {
+  if (!user) return false;
+  if (user.isAdmin === true) return false;
+  const role = String(user.role || "").trim().toLowerCase();
+  if (role === "admin" || role === "superadmin") return false;
+  if (String(user.username || "").trim().toLowerCase() === "admin") return false;
+  return true;
+}
+
+export function isEmployeeResigned(user: any, resignations?: any[]): boolean {
+  if (!user) return false;
+  const empStatus = String(user.employmentStatus || "").trim().toLowerCase();
+  if (empStatus === "resign") return true;
+  const st = String(user.status || "").trim().toLowerCase();
+  if (st === "resign" || Boolean(user.isResigned)) return true;
+  if (
+    Array.isArray(resignations) &&
+    resignations.some(
+      (r: any) =>
+        Number(r?.userId) === Number(user.id) &&
+        String(r?.status || "approved").trim().toLowerCase() !== "rejected"
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function getActiveSortedEmployees<
+  T extends { id?: any; fullName?: string | null; username?: string | null }
+>(users: T[] | undefined | null, resignations?: any[]): T[] {
+  if (!Array.isArray(users)) return [];
+  return users
+    .filter((u) => isNonAdminEmployee(u) && !isEmployeeResigned(u, resignations))
+    .sort((a, b) =>
+      String(a.fullName || a.username || "")
+        .trim()
+        .localeCompare(String(b.fullName || b.username || "").trim(), "id", {
+          sensitivity: "base",
+        })
+    );
+}
+
+

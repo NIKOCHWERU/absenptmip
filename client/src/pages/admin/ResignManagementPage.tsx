@@ -38,6 +38,7 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { useLocation } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
+import { getActiveSortedEmployees } from "@/lib/utils";
 
 interface ResignationData {
     id: number;
@@ -289,13 +290,8 @@ export default function ResignManagementPage() {
         }
     };
 
-    // Filter active employees (role is employee and not already resigned)
-    const activeEmployees = employees.filter(
-        (emp) => emp.role === "employee" && 
-                 emp.employmentStatus !== "Resign" && 
-                 !(emp as any).isResigned && 
-                 !resignationsList.some((r) => r.userId === emp.id)
-    );
+    // Filter active employees (role is employee, not already resigned, sorted alphabetically)
+    const activeEmployees = getActiveSortedEmployees(employees, resignationsList);
 
     // Mutations
     const createMutation = useMutation({

@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
-import { toTitleCase, resolveFileUrl } from "@/lib/utils";
+import { toTitleCase, resolveFileUrl, getActiveSortedEmployees } from "@/lib/utils";
 import { TimePicker24h } from "@/components/TimePicker24h";
 
 export default function AdminOvertimeHistoryPage() {
@@ -82,6 +82,10 @@ export default function AdminOvertimeHistoryPage() {
 
     const { data: users } = useQuery<User[]>({
         queryKey: ["/api/admin/users"],
+    });
+
+    const { data: allResignations } = useQuery<any[]>({
+        queryKey: ["/api/admin/resignations"],
     });
 
     const { data: requests, isLoading } = useQuery<any[]>({
@@ -487,8 +491,8 @@ export default function AdminOvertimeHistoryPage() {
         }
     };
 
-    const employeeUsers = (users || []).filter(u => u.role === "employee" || u.role === "karyawan");
-    const displayEmployeeUsers = employeeUsers.length > 0 ? employeeUsers : (users || []);
+    const employeeUsers = getActiveSortedEmployees(users, allResignations);
+    const displayEmployeeUsers = employeeUsers;
 
     const filteredRequests = (requests || []).filter(req => {
         // 1. Filter Karyawan
