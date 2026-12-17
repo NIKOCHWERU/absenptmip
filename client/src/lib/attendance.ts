@@ -420,4 +420,28 @@ export function mergeWeekendAttendanceIntoOvertimes(params: {
     });
 }
 
+/**
+ * Returns the initial break hours value when opening the overtime edit modal:
+ * uses explicit saved breakHours if present, otherwise defaults to 1 on
+ * weekend overtime >= 5 gross hours (matching the default deduction rule).
+ */
+export function getDefaultOvertimeBreakHours(item: any): number {
+    if (!item) return 0;
+    if (item.breakHours !== undefined && item.breakHours !== null) {
+        return Math.max(0, Number(item.breakHours) || 0);
+    }
+    if (item.startTime && item.endTime) {
+        const s = new Date(item.startTime);
+        const e = new Date(item.endTime);
+        if (!isNaN(s.getTime()) && !isNaN(e.getTime()) && e > s) {
+            const dow = s.getDay();
+            const isWeekend = dow === 0 || dow === 6;
+            const grossHours = Math.floor(Math.round((e.getTime() - s.getTime()) / 60000) / 60);
+            if (isWeekend && grossHours >= 5) return 1;
+        }
+    }
+    return 0;
+}
+
+
 

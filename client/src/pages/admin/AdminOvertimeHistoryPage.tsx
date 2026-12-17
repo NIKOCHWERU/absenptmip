@@ -13,7 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { toTitleCase, resolveFileUrl, getActiveSortedEmployees } from "@/lib/utils";
-import { normalizeOvertimeDuration, mergeWeekendAttendanceIntoOvertimes } from "@/lib/attendance";
+import { normalizeOvertimeDuration, mergeWeekendAttendanceIntoOvertimes, getDefaultOvertimeBreakHours } from "@/lib/attendance";
 import { TimePicker24h } from "@/components/TimePicker24h";
 
 export default function AdminOvertimeHistoryPage() {
@@ -40,6 +40,7 @@ export default function AdminOvertimeHistoryPage() {
     const [editFinalTask, setEditFinalTask] = useState<string>("");
     const [editStatus, setEditStatus] = useState<string>("completed");
     const [editApproval, setEditApproval] = useState<string>("approved");
+    const [editBreakHours, setEditBreakHours] = useState<number>(0);
 
     const { toast } = useToast();
     const queryClient = useQueryClient();
@@ -164,6 +165,7 @@ export default function AdminOvertimeHistoryPage() {
                         finalDescription: editFinalTask,
                         status: editStatus,
                         employeeApproval: editApproval,
+                        breakHours: editBreakHours,
                     })
                 });
                 if (!res.ok) throw new Error("Gagal menyimpan data lembur");
@@ -180,6 +182,7 @@ export default function AdminOvertimeHistoryPage() {
                     finalDescription: editFinalTask,
                     status: editStatus,
                     employeeApproval: editApproval,
+                    breakHours: editBreakHours,
                     userId: editUserId ? Number(editUserId) : undefined,
                 })
             });
@@ -220,6 +223,7 @@ export default function AdminOvertimeHistoryPage() {
         setEditFinalTask(item.finalDescription || "");
         setEditStatus(item.status || "completed");
         setEditApproval(item.employeeApproval || "approved");
+        setEditBreakHours(getDefaultOvertimeBreakHours(item));
     };
 
     const setQuickRangeThisMonth = () => {
@@ -1057,6 +1061,32 @@ export default function AdminOvertimeHistoryPage() {
                                     placeholder="Contoh: Bongkar pasang dies & lembur perbaikan mesin..."
                                     className="rounded-xl text-xs border-gray-200 resize-none"
                                 />
+                            </div>
+
+                            {/* Potongan Jam Istirahat Lembur */}
+                            <div className="space-y-1.5 bg-amber-50/70 p-3 rounded-xl border border-amber-200">
+                                <label className="text-xs font-bold text-amber-900 flex items-center justify-between">
+                                    <span>☕ Jumlah Jam Istirahat Lembur (Potong Jam Lembur)</span>
+                                    {editBreakHours > 0 && (
+                                        <span className="text-[10px] font-black text-rose-600 bg-rose-100 px-2 py-0.5 rounded-full">
+                                            Dipotong {editBreakHours} Jam
+                                        </span>
+                                    )}
+                                </label>
+                                <div className="flex items-center gap-2">
+                                    <Input
+                                        type="number"
+                                        min={0}
+                                        max={12}
+                                        value={editBreakHours}
+                                        onChange={(e) => setEditBreakHours(Math.max(0, parseInt(e.target.value || "0", 10) || 0))}
+                                        className="h-9 w-24 rounded-lg text-xs font-bold text-center bg-white border-amber-300"
+                                    />
+                                    <span className="text-xs font-bold text-amber-900">Jam Istirahat</span>
+                                    <span className="text-[10px] text-amber-700 ml-auto">
+                                        (Isi 0 jika tanpa potongan istirahat)
+                                    </span>
+                                </div>
                             </div>
 
                             {/* Status Pelaksanaan & Persetujuan Karyawan */}

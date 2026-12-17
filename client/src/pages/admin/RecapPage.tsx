@@ -10,7 +10,7 @@ import { ChevronLeft, ChevronRight, FileDown, ArrowLeft, Search, ArrowUpDown, Me
 import { useLocation } from "wouter";
 import { Input } from "@/components/ui/input";
 import { differenceInMinutes } from "date-fns";
-import { calculateDailyTotal, calculateDuration, formatDuration, calculateDurationSeconds, formatDurationFull, resolveEffectiveDayShift, calculateWeekendOvertimeHours, normalizeOvertimeDuration } from "@/lib/attendance";
+import { calculateDailyTotal, calculateDuration, formatDuration, calculateDurationSeconds, formatDurationFull, resolveEffectiveDayShift, calculateWeekendOvertimeHours, normalizeOvertimeDuration, getDefaultOvertimeBreakHours } from "@/lib/attendance";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { Label } from "@/components/ui/label";
@@ -391,6 +391,7 @@ export default function RecapPage() {
     const [editOtDescription, setEditOtDescription] = useState<string>("");
     const [editOtStatus, setEditOtStatus] = useState<string>("completed");
     const [editOtApproval, setEditOtApproval] = useState<string>("approved");
+    const [editOtBreakHours, setEditOtBreakHours] = useState<number>(0);
 
     const editOvertimeMutation = useMutation({
         mutationFn: async () => {
@@ -416,6 +417,7 @@ export default function RecapPage() {
                     description: editOtDescription,
                     status: editOtStatus,
                     employeeApproval: editOtApproval,
+                    breakHours: editOtBreakHours,
                 })
             });
             if (!res.ok) throw new Error("Gagal memperbarui data lembur");
@@ -447,6 +449,7 @@ export default function RecapPage() {
         setEditOtDescription(ot.description || ot.finalDescription || "");
         setEditOtStatus(ot.status || "completed");
         setEditOtApproval(ot.employeeApproval || "approved");
+        setEditOtBreakHours(getDefaultOvertimeBreakHours(ot));
     };
 
     // State & Parser untuk Import / Update Massal Absensi dari Fingerprint
@@ -6043,6 +6046,32 @@ const compressBlobToThumbnailBase64 = (blob: Blob, maxW = 160, maxH = 140, quali
                                     placeholder="Contoh: Setting dies, trial project, atau delivery urgent..."
                                     className="rounded-xl text-xs border-gray-200 resize-none"
                                 />
+                            </div>
+
+                            {/* Potongan Jam Istirahat Lembur */}
+                            <div className="space-y-1.5 bg-amber-50/70 p-3 rounded-xl border border-amber-200">
+                                <Label className="text-xs font-bold text-amber-900 flex items-center justify-between">
+                                    <span>☕ Jumlah Jam Istirahat Lembur (Potong Jam Lembur)</span>
+                                    {editOtBreakHours > 0 && (
+                                        <span className="text-[10px] font-black text-rose-600 bg-rose-100 px-2 py-0.5 rounded-full">
+                                            Dipotong {editOtBreakHours} Jam
+                                        </span>
+                                    )}
+                                </Label>
+                                <div className="flex items-center gap-2">
+                                    <Input
+                                        type="number"
+                                        min={0}
+                                        max={12}
+                                        value={editOtBreakHours}
+                                        onChange={(e) => setEditOtBreakHours(Math.max(0, parseInt(e.target.value || "0", 10) || 0))}
+                                        className="h-9 w-24 rounded-lg text-xs font-bold text-center bg-white border-amber-300"
+                                    />
+                                    <span className="text-xs font-bold text-amber-900">Jam Istirahat</span>
+                                    <span className="text-[10px] text-amber-700 ml-auto">
+                                        (Isi 0 jika tanpa potongan istirahat)
+                                    </span>
+                                </div>
                             </div>
 
                             {/* Status Pelaksanaan & Persetujuan Karyawan */}

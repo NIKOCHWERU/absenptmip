@@ -16,7 +16,7 @@ import {
 import { User } from "@shared/schema";
 import { TimePicker24h } from "@/components/TimePicker24h";
 import { formatLongDate, getActiveSortedEmployees } from "@/lib/utils";
-import { normalizeOvertimeDuration, mergeWeekendAttendanceIntoOvertimes } from "@/lib/attendance";
+import { normalizeOvertimeDuration, mergeWeekendAttendanceIntoOvertimes, getDefaultOvertimeBreakHours } from "@/lib/attendance";
 
 // Helper: Calculate dynamic overtime range & duration
 function calculateOvertimeEstimatedDuration(dateStr: string, startTimeStr: string, endTimeStr: string) {
@@ -543,7 +543,7 @@ export default function AdminOvertimePage() {
     setEditFinalTask(item.finalDescription || "");
     setEditStatus(item.status || "pending");
     setEditApproval(item.employeeApproval || "approved");
-    setEditBreakHours(Number(item.breakHours || 0));
+    setEditBreakHours(getDefaultOvertimeBreakHours(item));
     setEditRefRows([{ id: "1", file: null, caption: "" }]);
   };
 
