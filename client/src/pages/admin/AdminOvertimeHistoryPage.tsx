@@ -52,12 +52,13 @@ export default function AdminOvertimeHistoryPage() {
     const formatOvertimeRange = (startTime: Date | string | null, endTime: Date | string | null, customBreakHours?: number | null) => {
         if (!startTime) return { rangeStr: "-", durationStr: "-" };
         const start = new Date(startTime);
+        if (isNaN(start.getTime())) return { rangeStr: "-", durationStr: "-" };
         const end = endTime ? new Date(endTime) : null;
 
         let rangeStr = "";
         let durationStr = "-";
 
-        if (end) {
+        if (end && !isNaN(end.getTime())) {
             const isDifferentDay = format(start, "yyyy-MM-dd") !== format(end, "yyyy-MM-dd");
             if (isDifferentDay) {
                 rangeStr = `${format(start, "d MMMM yyyy HH:mm", { locale: id })} - ${format(end, "d MMMM yyyy HH:mm", { locale: id })}`;
@@ -65,16 +66,18 @@ export default function AdminOvertimeHistoryPage() {
                 rangeStr = `${format(start, "d MMMM yyyy", { locale: id })} (${format(start, "HH:mm")} - ${format(end, "HH:mm")} WIB)`;
             }
 
+            const day = start.getDay();
+            const isWeekend = day === 0 || day === 6;
+            const otMins = Math.round((end.getTime() - start.getTime()) / 60000);
+            const rawGrossHrs = Math.max(0, Math.floor(otMins / 60));
             const netHrs = normalizeOvertimeDuration(startTime, endTime, isWeekend, customBreakHours);
             const effectiveBreak = (customBreakHours !== undefined && customBreakHours !== null)
                 ? Math.max(0, Number(customBreakHours))
-                : ((isWeekend && netHrs + 1 >= 5 && Math.floor(Math.round((end.getTime() - start.getTime()) / 60000) / 60) >= 5) ? 1 : 0);
-            if (netHrs > 0 || effectiveBreak > 0) {
+                : ((isWeekend && rawGrossHrs >= 5) ? 1 : 0);
+            if (otMins > 0) {
                 durationStr = effectiveBreak > 0 ? `${netHrs} Jam (${netHrs + effectiveBreak}j - ${effectiveBreak}j Ist)` : `${netHrs} Jam`;
             } else {
-                const otMins = Math.round((end.getTime() - start.getTime()) / 60000);
-                const grossHrs = Math.floor(otMins / 60);
-                durationStr = `${grossHrs} Jam`;
+                durationStr = `${format(start, "HH:mm")} – ${format(end, "HH:mm")}`;
             }
         } else {
             rangeStr = `${format(start, "d MMMM yyyy HH:mm", { locale: id })} WIB`;
